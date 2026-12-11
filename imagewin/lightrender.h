@@ -630,6 +630,15 @@ private:
 	bool                   lut_nearest      = false;    // Sampled nearest-neighbour (Color_lut::nearest).
 	std::string            lut_loaded;                 // The Light_frame::lut it was made from.
 	bool                   lut_ok           = false;    // A table was read (else it changes nothing).
+	// Each light's seed (its flicker and the glints it strikes run on it),
+	// kept from frame to frame: the lights come nearest the Avatar first,
+	// so their places in the list change as the Avatar walks.
+	struct Light_seed {
+		float x, y, z;    // Where it was last frame, in the world.
+		int   seed;
+	};
+	std::vector<Light_seed> light_seeds;
+	int                     next_light_seed = 1;
 	SDL_GPUTransferBuffer* transfer         = nullptr;
 	SDL_Texture*           placeholder      = nullptr;    // Drawn to run a shader.
 	// Shadow passes (occlusion.frag): the first does the sun, the contact

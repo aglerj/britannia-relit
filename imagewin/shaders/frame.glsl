@@ -134,7 +134,8 @@ layout(set = 3, binding = 0, std140) uniform Frame {
 // uniform block, so the rest are in blocks of their own.)
 layout(set = 3, binding = 1, std140) uniform Lights {
 	// Per light: [3i] position, radius; [3i+1] colour, flicker (-1 - flicker
-	// if it casts no shadows: light_flicker(), light_shadows());
+	// if it casts no shadows) plus 8 times its seed: light_flicker(),
+	// light_shadows(), light_raw(), light_seed();
 	// [3i+2] the light's own object, which doesn't block it: half width,
 	// half depth, bottom, top.
 	vec4 lights[MAX_LIGHTS * 3];
@@ -312,14 +313,26 @@ vec3 key_light_up() {
 	return sun_color.rgb * max(sun_dir.z, 0.0) + moon2_color.rgb * max(moon2_dir.z, 0.0);
 }
 
-// A light's flicker (0 steady, 1 a flame) from its colour's w, and
-// whether it casts shadows (w below 0: it doesn't).
+// A light's colour's w holds its flicker (0 steady, 1 a flame, more a big
+// fire), as -1 - flicker if it casts no shadows (light_raw(): that value),
+// and on top 8 times a seed of its own, kept from frame to frame
+// (light_seed(): 0 to 1, for its flicker's and its glints' timing; not its
+// place in the list, which changes as the Avatar walks).
+float light_raw(vec4 lc) {
+	return lc.w - 8.0 * floor((lc.w + 4.0) / 8.0);
+}
+
+float light_seed(vec4 lc) {
+	return fract(floor((lc.w + 4.0) / 8.0) * 0.618034);
+}
+
 float light_flicker(vec4 lc) {
-	return lc.w < 0.0 ? -1.0 - lc.w : lc.w;
+	float w = light_raw(lc);
+	return w < 0.0 ? -1.0 - w : w;
 }
 
 bool light_shadows(vec4 lc) {
-	return lc.w >= 0.0;
+	return light_raw(lc) >= 0.0;
 }
 
 int light_count() {

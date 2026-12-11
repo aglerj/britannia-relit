@@ -349,7 +349,8 @@ vec3 crystal_glint(ivec2 q, vec3 Pq, vec3 Nq, vec2 seed) {
 		if (dist >= lp.w) {
 			continue;
 		}
-		vec3  wob = (0.5 + light_flicker(lc)) * 3.5 * vec3(sin(t * 5.3 + float(i) * 1.7), sin(t * 4.1 + float(i) * 2.9), sin(t * 6.7 + float(i) * 0.6));
+		float ls  = light_seed(lc) * 40.0;
+		vec3  wob = (0.5 + light_flicker(lc)) * 3.5 * vec3(sin(t * 5.3 + ls * 1.7), sin(t * 4.1 + ls * 2.9), sin(t * 6.7 + ls * 0.6));
 		vec3  H   = normalize(normalize(d + wob) + vec3(0.57735));
 		float vis = light_vis_at(i, q);
 		float s   = max(max(dot(Nf[0], H), dot(Nf[1], H)), dot(Nf[2], H));
@@ -1233,7 +1234,8 @@ void main() {
 			nd      = max(nd, 0.1 + 0.9 * max(dot(Nf, normalize(vec3(Ld.xy, 0.0) + vec3(0.0001, 0.0, 0.0))), 0.0));
 		}
 		float att = falloff(dist, lp.w);
-		float fl  = 1.0 - light_flicker(lc) * (0.10 * sin(time * 9.0 + float(i) * 1.7) + 0.06 * sin(time * 23.0 + float(i) * 4.1));
+		float ls  = light_seed(lc) * 40.0;
+		float fl  = 1.0 - light_flicker(lc) * (0.10 * sin(time * 9.0 + ls * 1.7) + 0.06 * sin(time * 23.0 + ls * 4.1));
 		float vis = light_vis(i, occ);
 		vec3 lit = lc.rgb * (att * fl * vis * direct_contact);
 		light += lit * nd;
@@ -1262,7 +1264,9 @@ void main() {
 		if (tip > 0.0) {
 			int   di    = dragon_near(pos);
 			float flare = di >= 0 ? dragons[2 * di].w : 0.0;
-			vec2  cell  = floor(pos);    // (The art's texels.)
+			// The art's texels, counted from the beast (or else fixed to the
+			// world): each scale keeps its own time as it and the view move.
+			vec2  cell  = di >= 0 ? floor(pos - (dragons[2 * di].xy - dragons[2 * di].z)) : floor(Pw.xy);
 			float h     = hash12(cell * 1.7 + 11.0);
 			float tw    = sin(time * (1.5 + 3.0 * h) + h * 60.0);
 			// (Not every tip: only some scales lie at an angle to catch it.)

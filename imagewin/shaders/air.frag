@@ -425,7 +425,7 @@ vec3 light_haze(vec2 pos, float zs, float time) {
 		float t  = clamp(dot(lp.xyz - vec3(pos, 0.0), vec3(1.0)) / 3.0, zs, max(zs, env.w));
 		float d  = length(vec3(pos + t, t) - lp.xyz);
 		float r  = lp.w;
-		float fl = 1.0 - lc.w * 0.12 * sin(time * 9.0 + float(i) * 1.7);
+		float fl = 1.0 - light_raw(lc) * 0.12 * sin(time * 9.0 + light_seed(lc) * 68.0);
 		// Only air the light reaches glows: going by whether it reaches
 		// the surface behind (lights 0-13 have shadows; the rest glow less).
 		// (Averaged over a few texels around, so its edges are soft.)
@@ -484,10 +484,10 @@ vec3 embers(vec2 pos, float zs, float time) {
 	for (int i = 0; i < min(light_count(), 12); i++) {
 		vec4 lp = lights[3 * i];
 		vec4 lc = lights[3 * i + 1];
-		if (lc.w < 0.9) {
+		if (light_raw(lc) < 0.9) {
 			continue;
 		}
-		bool big  = lc.w > 1.1;
+		bool big  = light_raw(lc) > 1.1;
 		vec2 base = lp.xy - lp.z;    // Where the fire is drawn.
 		vec2 rel  = pos - base;
 		float reach = big ? 70.0 : 40.0;
@@ -1126,14 +1126,14 @@ vec2 heat_shimmer(vec2 pos, float time) {
 	for (int i = 0; i < min(light_count(), 12); i++) {
 		vec4 lp = lights[3 * i];
 		vec4 lc = lights[3 * i + 1];
-		if (lc.w < 0.9) {
+		if (light_raw(lc) < 0.9) {
 			continue;
 		}
 		vec2  rel    = pos - (lp.xy - lp.z);
 		float h      = -(rel.x + rel.y) * 0.5;      // Up the screen from the flames.
 		float across = (rel.x - rel.y) * 0.7071;
 		// (A torch: a little shimmer just over the flame; a big fire, more.)
-		float big    = smoothstep(1.05, 1.2, lc.w);
+		float big    = smoothstep(1.05, 1.2, light_raw(lc));
 		float H      = mix(9.0, 26.0, big);
 		float Wd     = mix(2.0, 5.0, big);
 		if (h < -3.0 || h > H || abs(across) > 2.5 * Wd) {

@@ -1580,10 +1580,38 @@ bool Light_renderer::prepare(
 	finish           = !frame.classic() && (frame.view == 0 || frame.view == 11 || frame.view == 13);    // (11, 13: the fog's and the gale's debug views, air.frag.)
 	compute_sky(frame, u);
 	int count = 0;
+	// Each light takes the seed of the one nearest where it is in the last
+	// frame (a carried torch moves a few texels at most), or a new one.
+	std::vector<Light_seed> seeds;
+	std::vector<bool>       taken(light_seeds.size(), false);
 	for (const Point_light& l : frame.lights) {
 		if (count == max_lights) {
 			break;
 		}
+		const float wx   = l.x + frame.world_x;
+		const float wy   = l.y + frame.world_y;
+		int         seed = 0;
+		float       best = 8.0f * 8.0f;
+		int         k    = -1;
+		for (size_t j = 0; j < light_seeds.size(); j++) {
+			const Light_seed& s  = light_seeds[j];
+			const float       dx = s.x - wx;
+			const float       dy = s.y - wy;
+			const float       dz = s.z - l.z;
+			const float       d2 = dx * dx + dy * dy + dz * dz;
+			if (!taken[j] && d2 < best) {
+				best = d2;
+				k    = int(j);
+			}
+		}
+		if (k >= 0) {
+			taken[k] = true;
+			seed     = light_seeds[k].seed;
+		} else {
+			seed            = next_light_seed;
+			next_light_seed = next_light_seed % 1023 + 1;
+		}
+		seeds.push_back({wx, wy, l.z, seed});
 		float* p   = u.lights[3 * count];
 		float* c   = u.lights[3 * count + 1];
 		float* own = u.lights[3 * count + 2];
@@ -1595,13 +1623,15 @@ bool Light_renderer::prepare(
 		c[0]   = l.r;
 		c[1]   = l.g;
 		c[2]   = l.b;
-		c[3]   = l.shadow ? l.flicker : -1.0f - l.flicker;    // (Below 0: no shadows.)
+		// (Below 0: no shadows.  The seed on top, in steps of 8.)
+		c[3]   = (l.shadow ? l.flicker : -1.0f - l.flicker) + 8.0f * float(seed);
 		own[0] = l.half_x;
 		own[1] = l.half_y;
 		own[2] = l.z_min;
 		own[3] = l.z_max;
 		count++;
 	}
+	light_seeds = std::move(seeds);
 	u.bounce[3] = float(count);
 	int n = 0;
 	for (const Fountain& f : frame.fountains) {

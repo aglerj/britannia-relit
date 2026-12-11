@@ -381,6 +381,25 @@ static int Ground_under(const Gbuf_stamp& s, bool middle) {
 	return int(std::lround(terrain.lowest_px(s.xa + wx, s.ya + wy, s.xb + wx, s.yb + wy)));
 }
 
+static Gbuf::Material Flat_kind(int tx, int ty);
+
+// A flat piece of water (a swamp's bubbles, say) lying in a swamp: more of
+// the ground round it is bog than water.  (Taken for water, it showed as a
+// square of open water in the bog.)
+static bool In_swamp(const Game_object* obj, int xtiles, int ytiles) {
+	const Tile_coord t     = obj->get_tile();
+	int              swamp = 0;
+	int              water = 0;
+	for (int ty = t.ty - ytiles; ty <= t.ty + 1; ty++) {
+		for (int tx = t.tx - xtiles; tx <= t.tx + 1; tx++) {
+			const Gbuf::Material m = Flat_kind(tx, ty);
+			swamp += m == Gbuf::Swamp ? 1 : 0;
+			water += m == Gbuf::Water ? 1 : 0;
+		}
+	}
+	return swamp > water;
+}
+
 // 'on_land': lit as standing on the land there (terrain.h).  Not the flat
 // pieces of ground painted with the flats: those slope with it, as they're
 // given the land's lie a pixel at a time (Paint_terrain_relief).
@@ -397,9 +416,16 @@ static Gbuf_stamp Object_stamp(const Game_object* obj, int x, int y, bool on_lan
 		s.zb = std::min(s.zb, s.za + 4 * lifts);
 	}
 	// Flat water pieces (ships also have the water flag, but aren't flat).
-	// (Unless they're pieces of swamp.)
-	if (!actor && info.is_water() && info.get_3d_height() == 0 && s.material != Gbuf::Swamp) {
+	// (Unless they're pieces of swamp, or lie in one.)  Swamp pieces lie in
+	// the ground, as the bog's flats do: not floating, as a ship's.
+	const bool flat = !actor && info.get_3d_height() == 0;
+	if (flat && info.is_water() && s.material != Gbuf::Swamp && In_swamp(obj, info.get_3d_xtiles(frame), info.get_3d_ytiles(frame))) {
+		s.material = Gbuf::Swamp;
+	}
+	if (flat && info.is_water() && s.material != Gbuf::Swamp) {
 		s.material = Gbuf::Water;
+	} else if (flat && s.material == Gbuf::Swamp) {
+		s.flags |= Gbuf::Ground;
 	} else if (!actor && (info.is_water() || obj->as_barge() || Game_window::get_instance()->get_render()->is_ship_part(obj))) {
 		s.flags |= Gbuf::Floating;    // A ship (they float).
 	}

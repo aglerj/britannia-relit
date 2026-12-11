@@ -1835,6 +1835,28 @@ vec3 sun_motes(vec2 pos, float zs, float time) {
 }
 
 /*
+ *  How someone walking through grass pushes a blade aside: for a blade
+ *  rooted at texel c and someone's feet A (xyz, radius) moving at B.xy
+ *  (units a second), which way and how hard its tip is pushed (xy, up to
+ *  7), and how much (z, 0-1).  Out from their feet, and apart along the
+ *  way they've just come, the blades springing back up a moment after
+ *  they've passed.
+ */
+vec3 grass_push(vec2 c, vec4 A, vec4 B) {
+	vec2  feet  = A.xy - A.z;
+	float speed = length(B.xy);
+	vec2  back  = speed > 1.0 ? -B.xy / speed : vec2(0.0);
+	float len   = min(speed * 0.3, 10.0);    // (The path still parted behind.)
+	vec2  rel   = c - feet;
+	float t     = len > 0.0 ? clamp(dot(rel, back) / len, 0.0, 1.0) : 0.0;
+	vec2  off   = rel - back * (len * t);
+	float d     = length(off);
+	float r     = A.w + 2.5;
+	float s     = (1.0 - smoothstep(0.4 * r, r + 4.0, d)) * (1.0 - t * t);
+	return vec3(d > 0.01 ? off / d * (7.0 * s) : vec2(0.0), s);
+}
+
+/*
  *  Blades of grass, rising from grassy ground a game pixel wide: standing
  *  up (so up and to the left on the screen, as height goes), in patches
  *  taller and shorter, and swaying in the breeze in rolling waves.  Each
@@ -1868,11 +1890,45 @@ vec3 grass_blades(vec3 col, vec2 pos, vec4 g, float time) {
 	float gust = smoothstep(0.38, 0.62, fbm(wp * 0.02 - wind_travel() * 0.06));
 	float sway = fx_wind() ? (0.4 + 1.4 * wave) * (0.35 + 0.65 * gust) * (1.0 + 0.8 * winter.x) : 0.6;    // At the tip of a tall blade, texels.
 	float tall = smoothstep(0.3, 0.72, fbm(wp * 0.028));       // Patches of long grass.
+	// Those walking through it near here (the nearest two), pushing it aside.
+	vec4 pa[2];
+	vec4 pb[2];
+	int  pn = 0;
+	for (int i = 0; i < int(counts.z + 0.5) && pn < 2; i++) {
+		vec4 A      = walkers[2 * i];
+		vec4 B      = walkers[2 * i + 1];
+		int  ground = int(B.z + 0.5);
+		vec2 rel    = pos - (A.xy - A.z);
+		float reach = A.w + 20.0;    // (Their path behind, and the blades' height.)
+		if ((ground == 0 || ground == 3) && dot(rel, rel) < reach * reach) {    // (Not wading, ships or splashes.)
+			pa[pn] = A;
+			pb[pn] = B;
+			pn++;
+		}
+	}
 	for (int k = 6; k >= 1; k--) {    // Nearest the viewer first.
 		// (Blades fan out from the middle of their tuft.)
-		vec2  c0  = vec2(t0 + ivec2(k)) + env2.zw;
-		vec3  tf0 = tuft_at(c0);
-		ivec2 r   = t0 + ivec2(k) - ivec2(round(Wd * sway * float(k * k) / 36.0 + tf0.yz * float(k) * 0.3));
+		vec2  c0   = vec2(t0 + ivec2(k)) + env2.zw;
+		vec3  tf0  = tuft_at(c0);
+		float bend = float(k * k) / 36.0;
+		float lean = min(float(k) / 2.5, 1.0) * 0.7;    // (Pushed over: short blades as well as tall.)
+		vec3  push = vec3(0.0);
+		if (pn > 0) {
+			// (Where the blade's root is depends on how far it's pushed:
+			// once more from where the first guess puts it.)
+			vec2 c = vec2(t0 + ivec2(k)) + 0.5;
+			for (int pass = 0; pass < 2; pass++) {
+				vec3 p = vec3(0.0);
+				for (int j = 0; j < pn; j++) {
+					vec3 q = grass_push(c, pa[j], pb[j]);
+					p.xy += q.xy;
+					p.z = max(p.z, q.z);
+				}
+				push = p;
+				c    = vec2(t0 + ivec2(k)) + 0.5 - push.xy * lean;
+			}
+		}
+		ivec2 r = t0 + ivec2(k) - ivec2(round(Wd * sway * (1.0 - 0.7 * push.z) * bend + push.xy * lean + tf0.yz * float(k) * 0.3));
 		if (any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, size))) {
 			continue;
 		}
@@ -1906,6 +1962,7 @@ vec3 grass_blades(vec3 col, vec2 pos, vec4 g, float time) {
 		// snow on them.)
 		float snowy = weather.w > 0.0 ? snow_on_ground(rw) : 0.0;
 		H *= mix(1.0, 0.3, snowy);
+		H *= 1.0 - 0.5 * push.z;    // (Trodden down.)
 		if (float(k) > H || float(k) <= zp + 0.5) {
 			continue;
 		}

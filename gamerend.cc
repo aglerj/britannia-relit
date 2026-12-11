@@ -4557,9 +4557,10 @@ void Game_render::collect_lights(std::vector<Point_light>& lights) {
 		kind.flicker = m->style == Hd_magic::Energy ? 0.6f : 0.05f;
 		const bool  item     = m->style == Hd_magic::Aura;
 		const bool  portal   = m->style == Hd_magic::Portal || m->style == Hd_magic::Rift;
-		const int   strength = item ? m->strength : m->strength + 1;
+		const int   strength = item ? std::max(m->strength, 1) : m->strength + 1;
+		const bool  hint     = item && m->strength == 0;    // (Reagents: a shop's shelves are full of them.)
 		Point_light l        = Light_for(kind, strength);
-		const float dim      = item ? 0.45f : portal ? 0.8f : 0.12f;
+		const float dim      = hint ? 0.12f : item ? 0.45f : portal ? 0.8f : 0.12f;
 		l.r *= dim;
 		l.g *= dim;
 		l.b *= dim;
@@ -4570,11 +4571,13 @@ void Game_render::collect_lights(std::vector<Point_light>& lights) {
 		l.half_y = 0.5f * (box.yb - box.ya) + 1.0f;
 		l.z_min  = box.za - 1.0f;
 		l.z_max  = box.zb + 2.0f;
+		l.shadow = !hint;    // (Leaving the shadows to the lamps.)
 		lights.push_back(l);
 		if (item || m->style == Hd_magic::Portal) {
 			frame_out.motes.push_back(
-					{l.x, l.y, item ? float(box.zb) : float(box.za), item ? 3.0f : 0.5f * std::max(box.xb - box.xa, box.yb - box.ya),
-					 kind.r, kind.g, kind.b, !item});
+					{l.x, l.y, item ? float(box.zb) : float(box.za),
+					 hint ? 1.0f : item ? 3.0f : 0.5f * std::max(box.xb - box.xa, box.yb - box.ya), kind.r, kind.g, kind.b,
+					 !item, hint});
 		}
 	}
 

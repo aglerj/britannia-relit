@@ -600,32 +600,36 @@ vec4 falling_leaves(vec2 pos, float zs, bool foliage, float time) {
 
 /*
  *  Motes of magic: soft specks of light drifting up from enchanted things
- *  and spiralling up round moongates, fading as they rise.
+ *  and spiralling up round moongates, fading as they rise; from reagents
+ *  (thin), only now and then one, slowly, in a single line.
  */
 vec3 magic_motes(vec2 pos, float zs, float time) {
 	vec3 sum = vec3(0.0);
 	for (int i = 0; i < int(env2.x + 0.5); i++) {
 		vec4 M      = motes[2 * i];
 		vec4 C      = motes[2 * i + 1];
-		bool portal = C.w > 0.5;
+		bool thin   = C.w > 1.5;
+		bool portal = C.w > 0.5 && !thin;
 		vec2 rel    = pos - (M.xy - M.z);
 		float reach = portal ? 50.0 : 22.0;
 		if (rel.x > M.w + 4.0 || rel.y > M.w + 4.0 || rel.x < -M.w - reach || rel.y < -M.w - reach) {
 			continue;
 		}
-		int n = portal ? 22 : 7;
+		int n = portal ? 22 : thin ? 2 : 7;
 		for (int j = 0; j < n; j++) {
 			float seed = hash11(float(j) * 5.37 + float(i) * 13.1);
-			float life = fract(time / (portal ? 3.0 + 2.0 * seed : 2.2 + 1.6 * seed) + seed * 9.0);
-			float h    = life * (portal ? 38.0 : 16.0);
+			float life = fract(time / (portal ? 3.0 + 2.0 * seed : thin ? 3.4 + 1.2 * seed : 2.2 + 1.6 * seed) + seed * 9.0);
+			float h    = life * (portal ? 38.0 : thin ? 12.0 : 16.0);
 			float ang  = seed * 6.2832 + (portal ? time * 1.2 + life * 4.0 : time * 0.4);
-			float rad  = portal ? M.w * (0.4 + 0.6 * hash11(seed * 3.3)) * (1.0 - 0.4 * life) : M.w * (0.5 + 0.8 * hash11(seed * 3.3));
+			float rad  = portal ? M.w * (0.4 + 0.6 * hash11(seed * 3.3)) * (1.0 - 0.4 * life)
+						 : thin ? M.w * (0.2 + 0.3 * life)    // (One line, swaying a little.)
+								: M.w * (0.5 + 0.8 * hash11(seed * 3.3));
 			vec3  e    = vec3(M.xy + vec2(cos(ang), sin(ang)) * rad, M.z + h);
 			float d    = length(pos - (e.xy - e.z));
 			if (d < 1.0 && e.z >= zs - 0.5) {
 				float fade = smoothstep(0.0, 0.15, life) * (1.0 - smoothstep(0.6, 1.0, life));
 				float tw   = 0.7 + 0.3 * sin(time * 6.0 + seed * 40.0);
-				sum += C.rgb * (1.0 - smoothstep(0.15, 0.65, d)) * fade * tw * (portal ? 2.2 : 1.6);
+				sum += C.rgb * (1.0 - smoothstep(0.15, 0.65, d)) * fade * tw * (portal ? 2.2 : thin ? 1.0 : 1.6);
 			}
 		}
 	}

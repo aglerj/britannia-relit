@@ -45,7 +45,7 @@ struct Hd_magic {
 	Style style = Aura;
 	bool  own   = false;    // Its own colours rather than r, g, b.
 	float r = 0.5f, g = 0.7f, b = 1.0f;    // sRGB, 0-1.
-	int   strength = 2;
+	int   strength = 2;    // 0 (a hint: reagents) to 3.
 };
 
 /*

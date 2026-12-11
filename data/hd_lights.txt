@@ -61,7 +61,8 @@
 #                       near them inside (frames: * or a list like 0,1,3).
 #
 # magic <shape> <colour|own> <strength> [style]
-#                       A magical object.  Strength 1-3.  Styles: aura (an
+#                       A magical object.  Strength 1-3, or 0 for only a
+#                       hint of it (a faint glow, a thin stream of motes).  Styles: aura (an
 #                       enchanted item: glows in its colour, lights its
 #                       surroundings a little, and motes drift up from it),
 #                       portal (moongates), energy, poison and sleep (fields),
@@ -501,6 +502,7 @@ magic    729  #90e8ff  2              # Crystal ball.
 magic    746  #d0f0ff  3              # The Orrery Crystal.
 magic    785  #a0a0ff  3              # Orb of the Moons.
 magic    761  #ffd890  1              # Spellbooks.
+magic    842  own      0              # Reagents: each glows faintly in its own colour.
 magic    548  #ff9a5a  2              # Hoe of Destruction.
 magic    553  #ff7a3a  2              # Firedoom staff.
 magic    630  #ff8a48  2              # Fire wand.

@@ -73,6 +73,7 @@ struct Magic_motes {
 	float x, y, z, spread;
 	float r, g, b;
 	bool  portal;
+	bool  thin = false;    // Only a thin stream of a few (reagents).
 };
 
 /*

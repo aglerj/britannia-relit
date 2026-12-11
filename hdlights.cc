@@ -241,7 +241,7 @@ void Hd_object_table::load() {
 						m.g                     = ((rgb >> 8) & 255) / 255.0f;
 						m.b                     = (rgb & 255) / 255.0f;
 					}
-					m.strength = std::clamp(m.strength, 1, 3);
+					m.strength = std::clamp(m.strength, 0, 3);    // (0: only a hint of it.)
 					m.style    = style == "portal"   ? Hd_magic::Portal
 								 : style == "energy" ? Hd_magic::Energy
 								 : style == "poison" ? Hd_magic::Poison

@@ -1666,21 +1666,27 @@ bool Light_renderer::prepare(
 	}
 	u.breath_info[0] = float(n);
 	n                = 0;
-	for (const Magic_motes& m : frame.motes) {
-		if (n == max_motes) {
-			break;
+	// The thin streams last: enchanted things and moongates first.
+	for (int pass = 0; pass < 2; pass++) {
+		for (const Magic_motes& m : frame.motes) {
+			if (n == max_motes) {
+				break;
+			}
+			if (m.thin != (pass == 1)) {
+				continue;
+			}
+			float* a = u.motes[2 * n];
+			float* c = u.motes[2 * n + 1];
+			a[0]     = m.x + float(origin_x);
+			a[1]     = m.y + float(origin_y);
+			a[2]     = m.z;
+			a[3]     = m.spread;
+			c[0]     = m.r;
+			c[1]     = m.g;
+			c[2]     = m.b;
+			c[3]     = m.portal ? 1.0f : m.thin ? 2.0f : 0.0f;
+			n++;
 		}
-		float* a = u.motes[2 * n];
-		float* c = u.motes[2 * n + 1];
-		a[0]     = m.x + float(origin_x);
-		a[1]     = m.y + float(origin_y);
-		a[2]     = m.z;
-		a[3]     = m.spread;
-		c[0]     = m.r;
-		c[1]     = m.g;
-		c[2]     = m.b;
-		c[3]     = m.portal ? 1.0f : 0.0f;
-		n++;
 	}
 	u.env2[0] = float(n);
 	n         = 0;

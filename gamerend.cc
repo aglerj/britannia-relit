@@ -2739,7 +2739,7 @@ static const Creature_pixels* Frog_pixels(int frame) {
 		auto nearest = [&](const int* rgb) {
 			int best = 0;
 			int bd   = 1 << 30;
-			for (int k = 0; k < 255; k++) {
+			for (int k = 0; k < 0xe0; k++) {    // (Not the colours the game cycles, 0xe0 up: they'd blink.)
 				const int dr = pal[3 * k] - rgb[0];
 				const int dg = pal[3 * k + 1] - rgb[1];
 				const int db = pal[3 * k + 2] - rgb[2];
@@ -3629,7 +3629,7 @@ void Game_window::paint_wildlife() {
                 const float t    = std::min(1.0f, base + gain * lum);
                 int         best = i;
                 float       bd   = 1e9f;
-                for (int k = 0; k < 256; k++) {
+                for (int k = 0; k < 0xe0; k++) {    // (Not the cycling colours, 0xe0 up.)
                     const float dr = pal[3 * k] / 255.0f - t * r;
                     const float dg = pal[3 * k + 1] / 255.0f - t * g;
                     const float db = pal[3 * k + 2] / 255.0f - t * b;

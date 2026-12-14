@@ -1631,10 +1631,15 @@ bool Light_renderer::upload_trees(const SDL_Surface* surface, const uint32* tree
 		return true;
 	}
 	// What to send of the sheet: after it was made anew, every tree's part.
+	// (With the clear pixels round it, as when a tree's first painted: the
+	// card's copy starts out as anything, and sent without them a tree had
+	// a thin dark line down each side, where its mesh reads the column
+	// beside it.)
 	std::vector<std::array<int, 4>> parts;
 	if (sheet_stale) {
+		constexpr int side = Light_frame::Tree_sheet::side;
 		for (const Light_frame::Tree_sprite& t : sheet.sprites) {
-			parts.push_back({t.ax, t.ay, t.w, t.h});
+			parts.push_back({t.ax - side, t.ay - 1, t.w + 2 * side, t.h + 2});
 		}
 	} else {
 		parts = sheet.fresh;

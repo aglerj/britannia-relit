@@ -489,6 +489,9 @@ struct Light_frame {
 		// How far (pixels) a tree may be bent aside from where it stands
 		// (Tree_layer::reach: what's in front of it is known that far).
 		static constexpr int reach = 10;
+		// Clear columns kept to each side of a tree on the sheet (and one
+		// row above and below): the meshes read that far beside it.
+		static constexpr int side = 4;
 		// (Testing: the meshes as they're next drawn are written here.)
 		mutable std::string dump_mesh;
 		std::vector<Tree_sprite>        sprites;    // Back to front.

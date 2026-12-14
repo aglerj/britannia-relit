@@ -49,6 +49,7 @@ static_assert(Tree_layer::reach == Light_frame::Tree_sheet::reach, "the trees' r
 namespace {
 	constexpr int    sheet_w = Light_frame::Tree_sheet::width;
 	constexpr int    sheet_h = Light_frame::Tree_sheet::height;
+	constexpr int    side    = Light_frame::Tree_sheet::side;    // Clear columns to each side of a tree on the sheet.
 	constexpr uint32 no_tree = 0xffffffffu;    // (The surface plane where the sheet's empty.)
 	constexpr int    world   = c_num_tiles * c_tilesize;
 
@@ -167,7 +168,11 @@ void Tree_layer::begin_pass(Game_window* gwin, int x, int y, int w, int h) {
 }
 
 bool Tree_layer::alloc(int w, int h, int& ax, int& ay) {
-	w += 4;    // (Clear all round: two pixels to each side, one above and below.)
+	// (Clear all round: some pixels to each side, one above and below.  The
+	// meshes are a texel wider than the tree to each side, shifted by part of
+	// a texel, and tree.frag looks one texel further for the side an edge
+	// came from: the third column out.)
+	w += 2 * side;
 	h += 2;
 	if (w > sheet_w || h > sheet_h) {
 		return false;
@@ -180,7 +185,7 @@ bool Tree_layer::alloc(int w, int h, int& ax, int& ay) {
 	if (shelf_y + h > sheet_h) {
 		return false;
 	}
-	ax = shelf_x + 2;
+	ax = shelf_x + side;
 	ay = shelf_y + 1;
 	shelf_x += w;
 	shelf_h = std::max(shelf_h, h);
@@ -408,7 +413,7 @@ bool Tree_layer::paint(Game_window* gwin, Game_object* obj, int lx, int ly, cons
 		// (With the clear pixels round it: the meshes look that far, for
 		// where a tree's edge laps over the texel beside it, and the
 		// card's copy of the sheet starts out as anything.)
-		Light_frame::get().tree_sheet.fresh.push_back({ax - 2, ay - 1, r.w + 4, r.h + 2});
+		Light_frame::get().tree_sheet.fresh.push_back({ax - side, ay - 1, r.w + 2 * side, r.h + 2});
 		found = int(entries.size());
 		entries.push_back(e);
 	}
@@ -424,10 +429,10 @@ bool Tree_layer::paint(Game_window* gwin, Game_object* obj, int lx, int ly, cons
 // clear: the sheet may have held other trees there before.
 void Tree_layer::clear_place(int ax, int ay, int w, int h) {
 	for (int row = -1; row <= h; row++) {
-		const size_t at = size_t(ay + row) * sheet_w + ax - 2;
-		std::fill_n(index.begin() + at, w + 4, static_cast<unsigned char>(0));
-		std::fill_n(surface.begin() + at, w + 4, no_tree);
-		std::fill_n(normal.begin() + at, w + 4, Gbuf::up_normal);
+		const size_t at = size_t(ay + row) * sheet_w + ax - side;
+		std::fill_n(index.begin() + at, w + 2 * side, static_cast<unsigned char>(0));
+		std::fill_n(surface.begin() + at, w + 2 * side, no_tree);
+		std::fill_n(normal.begin() + at, w + 2 * side, Gbuf::up_normal);
 	}
 }
 
@@ -470,7 +475,7 @@ bool Tree_layer::ride(
 		sheet->place(index.data(), surface.data(), normal.data(), ax - r.x, ay - r.y);
 		sheet->set_clip(r.x, r.y, r.w, r.h);
 		paint(sheet.get());
-		Light_frame::get().tree_sheet.fresh.push_back({ax - 2, ay - 1, r.w + 4, r.h + 2});
+		Light_frame::get().tree_sheet.fresh.push_back({ax - side, ay - 1, r.w + 2 * side, r.h + 2});
 		Rider o;
 		o.key = key;
 		o.art = art;

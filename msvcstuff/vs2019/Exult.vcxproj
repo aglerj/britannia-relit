@@ -403,7 +403,9 @@ for /f "tokens=* delims=" %%u in ('git ls-remote --get-url') do echo #define GIT
     <ClCompile Include="..\..\combat.cc" />
     <ClCompile Include="..\..\tactical.cc" />
     <ClCompile Include="..\..\respawn.cc" />
+    <ClCompile Include="..\..\treelayer.cc" />
     <ClCompile Include="..\..\setupscreen.cc" />
+    <ClCompile Include="..\..\screencap.cc" />
     <ClCompile Include="..\..\sleeplapse.cc" />
     <ClCompile Include="..\..\relit_sounds.cc" />
     <ClCompile Include="..\..\terrain.cc" />
@@ -640,7 +642,9 @@ for /f "tokens=* delims=" %%u in ('git ls-remote --get-url') do echo #define GIT
     <ClInclude Include="..\..\combat_opts.h" />
     <ClInclude Include="..\..\tactical.h" />
     <ClInclude Include="..\..\respawn.h" />
+    <ClInclude Include="..\..\treelayer.h" />
     <ClInclude Include="..\..\setupscreen.h" />
+    <ClInclude Include="..\..\screencap.h" />
     <ClInclude Include="..\..\sleeplapse.h" />
     <ClInclude Include="..\..\relit_sounds.h" />
     <ClInclude Include="..\..\terrain.h" />

@@ -30,9 +30,11 @@ layout(set = 2, binding = 2) uniform sampler2D u_bloom2;    // ...and at 1/4 siz
 layout(set = 2, binding = 3) uniform sampler2D u_gbuf;      // Surface plane (game size), for 3D.
 layout(set = 2, binding = 4) uniform sampler3D u_lut;       // The look's table (look.x > 0).
 layout(set = 2, binding = 5) uniform sampler2D u_roof;      // Roof map and the lie of the land (frame.glsl).
+layout(set = 2, binding = 6) uniform sampler2D u_depth;     // Height and relief at game resolution.
 
 #define HAS_ROOFS 1
 #include "frame.glsl"
+#include "land.glsl"
 
 // Points on a disc, for the tilt-shift blur.
 const vec2 disc[12] = vec2[12](
@@ -47,8 +49,7 @@ float surface_z(ivec2 t) {
 /*
  *  Depth cues for a flat screen: with red/cyan glasses the hills and dunes
  *  stand out, as every pixel's height is known.  Without, the cues a
- *  painter uses, from the same heights (the surface plane's Z, which on
- *  raised land includes the land's):
+ *  painter uses, from the same heights (depth.frag):
  *  - Depth unsharp masking (after Luft, Colditz and Deussen, 2006), on
  *    the land's height: where the ground stands higher than round about
  *    (a crest, a ridge) a little lighter, lower (a trough, the foot of a
@@ -58,67 +59,16 @@ float surface_z(ivec2 t) {
  *    below the mean in view is hazed a little (less contrast, cooler), and
  *    land above it a touch warmer and crisper.
  */
-// The land's height at world point p (world units), as terrain_under
-// (frame.glsl) but held at the map's edge beyond it (it reads 0 there, a
-// cliff to the wide disc's taps near the edge of the view).
-float land_height(vec2 p) {
-	vec2  c    = (p + env2.zw) / 8.0 - roofs.xy;
-	ivec2 size = roof_size();
-	c          = clamp(c, vec2(0.0), vec2(size - 1) - 0.001);
-	vec2  i    = floor(c);
-	ivec2 t    = ivec2(i) + ivec2(0, size.y);
-	vec2  f    = c - i;
-	float a    = texelFetch(u_roof, t, 0).r;
-	float b    = texelFetch(u_roof, t + ivec2(1, 0), 0).r;
-	float d    = texelFetch(u_roof, t + ivec2(0, 1), 0).r;
-	float e    = texelFetch(u_roof, t + ivec2(1, 1), 0).r;
-	return mix(mix(a, b, f.x), mix(d, e, f.x), f.y) * (255.0 / 4.0);
-}
-
-// Where the land drawn at game texel t lies (world xy at lift 0): raised,
-// the land is drawn as high up and left as it is high, so found in a few
-// steps (its slopes are gentle).
-vec2 land_point(vec2 t) {
-	if (!terrain_raised()) {
-		return t;
-	}
-	float h = land_height(t);
-	h       = land_height(t + h);
-	h       = land_height(t + h);
-	return t + h;
-}
-
-// The land's mean height in a disc of radius R round world point p, from
-// n taps on a golden-angle spiral.
-float land_mean(vec2 p, float R, int n) {
-	float sum = 0.0;
-	for (int i = 0; i < n; i++) {
-		float r = R * sqrt((float(i) + 0.5) / float(n));
-		float a = float(i) * 2.39996;
-		sum += land_height(p + r * vec2(cos(a), sin(a)));
-	}
-	return sum / float(n);
-}
-
-vec3 depth_cues(vec3 col, vec2 uv) {
-	if (env.x > 0.5) {
-		return col;    // (Not in dungeons and caves.)
-	}
-	// The lie of the land itself (terrain.h, the same map the lighting
-	// has), not what's drawn: so people walking over it, paving or a rock
-	// on it change nothing, and a tree takes the shade of the land it
-	// stands on.  Here (a small disc) and round about (a wide one).
-	vec2  p      = land_point(view_rect.xy + uv * view_rect.zw);
-	float near_z = land_mean(p, depth_cue.z, 6);
-	float far_z  = land_mean(p, depth_cue.z * 5.0, 12);
+vec3 depth_cues(vec3 col, vec2 guv) {
+	vec2 terrain = textureLod(u_depth, guv, 0.0).rg;
+	float near_z = terrain.r;
+	float d      = terrain.g;    // Positive on crests.
 	float lum    = dot(col, vec3(0.2126, 0.7152, 0.0722));
 
 	if (depth_cue.x < 0.0) {    // (Dev: the relief itself, grey = level; and the land's height in blue.)
-		float d = near_z - far_z;
 		return vec3(0.5 + 0.5 * tanh(d / 3.0)) * 0.25 + vec3(0.0, 0.0, fract(near_z / 16.0) * 0.1);
 	}
 	if (depth_cue.x > 0.0) {
-		float d = near_z - far_z;    // > 0: higher than what's round it.
 		float k = tanh(d / 2.0) * depth_cue.x;
 		if (k > 0.0) {
 			col *= 1.0 + 0.3 * k;    // (Crests: lighter, a touch warm.)
@@ -144,7 +94,39 @@ vec3 depth_cues(vec3 col, vec2 uv) {
 	return col;
 }
 
+/*
+ *  Motion parallax: as if the view were seen from a camera hanging not so
+ *  far above the land, higher land spreads out a little from the middle
+ *  of the view, so as the view moves, hilltops slide by faster than the
+ *  valleys.  (Seen as the view moves: the strongest cue to depth after two
+ *  eyes.)  The land's own height, the terrain map's (smooth, so what stands
+ *  on it moves with it, nothing tears), from sea level: a camera flying
+ *  level, nothing in the reckoning changes but the land (a level that
+ *  followed the view made the whole picture breathe as it moved), and land
+ *  is never below it, so nothing's pulled in past the edge.  For a screen
+ *  point, where in the picture to read: the radial spread undone, in a few
+ *  steps.
+ */
+vec2 parallax_uv(vec2 uv) {
+	float s = depth_cue2.y;
+	if (s <= 0.0 || env.x > 0.5) {
+		return uv;
+	}
+	vec2 t = view_rect.xy + uv * view_rect.zw;    // Game texels.
+	// (Not what isn't lit: gumps, text, effects.)
+	if ((flags_of(texelFetch(u_gbuf, ivec2(floor(t)), 0)) & UNLIT) != 0) {
+		return uv;
+	}
+	vec2  c   = view_rect.xy + 0.5 * view_rect.zw;
+	vec2 src = t;
+	for (int i = 0; i < 3; i++) {
+		src = c + (t - c) / (1.0 + s * land_height(land_point(src)));
+	}
+	return (src - view_rect.xy) / view_rect.zw;
+}
+
 vec3 finish(vec2 uv) {
+	uv      = parallax_uv(uv);
 	vec2 px = 1.0 / vec2(textureSize(u_lit, 0));
 
 	// Tilt-shift: sharp across the middle, softer towards the top and bottom.
@@ -162,10 +144,20 @@ vec3 finish(vec2 uv) {
 	// Bloom.  The glow textures cover the whole game texture, of which the
 	// screen shows view_rect.
 	vec2 guv = (view_rect.xy + uv * view_rect.zw) / tex_size.xy;
-	col += (texture(u_bloom1, guv).rgb * 0.6 + texture(u_bloom2, guv).rgb * 0.9) * effects.x;
+	vec3 bloom = (texture(u_bloom1, guv).rgb * 0.6 + texture(u_bloom2, guv).rgb * 0.9) * effects.x;
+	// Keep the party's ink lines visible when a bright background (lava,
+	// snow) spills over the sprite. Its own emission is already in col.
+	if (fx_rim() && effects.x > 0.0) {
+		ivec2 t = clamp(ivec2(floor(guv * tex_size.xy)), ivec2(0), ivec2(tex_size.xy) - 1);
+		if (party_of(texelFetch(u_gbuf, t, 0))) {
+			float peak = max(bloom.r, max(bloom.g, bloom.b));
+			bloom *= 0.52 / (1.0 + 12.0 * peak);
+		}
+	}
+	col += bloom;
 
 	if (depth_cue.x != 0.0 || depth_cue.y > 0.0) {
-		col = depth_cues(col, uv);
+		col = depth_cues(col, guv);
 	}
 
 	col = tonemap(col);

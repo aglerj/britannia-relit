@@ -39,6 +39,12 @@ int kind_at(ivec2 t) {
 }
 
 void main() {
+	// No water in the padded scene. Fill a valid dry distance for the
+	// puddle and reflection paths without searching 24 rings per pixel.
+	if (sky_extra.y < 0.5) {
+		o_color = vec4(-127.5, 0.0, 0.0, 64.0);
+		return;
+	}
 	ivec2 size  = ivec2(tex_size.xy);
 	ivec2 texel = ivec2(floor(v_uv * tex_size.xy));
 	int   self  = kind_at(texel);

@@ -40,9 +40,11 @@ MAIN_OBJS:=actions.o \
 	playscene.o \
 	readnpcs.o \
 	respawn.o \
+	treelayer.o \
 	schedule.o \
 	shapeid.o \
 	setupscreen.o \
+	screencap.o \
 	sleeplapse.o \
 	relit_sounds.o \
 	tactical.o \
@@ -216,6 +218,7 @@ IMAGEWIN_OBJS:=\
 	imagewin/imagewin.o \
 	imagewin/iwin8.o \
 	imagewin/lightrender.o \
+	imagewin/screenframe.o \
 	imagewin/save_screenshot.o \
 	imagewin/scale_2x.o \
 	imagewin/scale_2xSaI.o \

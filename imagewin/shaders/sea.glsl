@@ -100,8 +100,16 @@ float sea_wave_distance_at(vec2 p) {
  */
 float sea_bed_at(float sd, vec2 w) {
 	if (sd >= 0.0) {
+		// Channels through a wandering sandbar. Vary the grade smoothly
+		// from the waterline and rejoin the deep bed before the open sea.
 		float depth = min(sd * SEA_SHELF, SEA_DEEP);
-		depth -= 0.45 * exp(-pow((sd - 15.0) / 4.5, 2.0)) * smoothstep(0.35, 0.7, noise(w * 0.03));
+		if (sd < 40.0) {
+			float shelf = noise(w * 0.024 + 12.5);
+			float bar = (sd - mix(9.0, 20.0, shelf)) / 5.0;
+			float shoal = smoothstep(0.28, 0.73, noise(w * 0.038));
+			depth *= 1.0 + (shelf - 0.5) * 0.6 * (1.0 - smoothstep(15.0, 40.0, sd));
+			depth -= min(depth * 0.48, 0.81) * exp(-bar * bar) * shoal;
+		}
 		return -depth;
 	}
 	float up = -sd;
@@ -273,7 +281,7 @@ float sea_swell_amplitude() {
 	if (sea_info.y >= 0.0) {
 		return sea_info.y;
 	}
-	return 0.3 + 0.05 * length(wind()) + 0.2 * weather.x;
+	return 0.22 + 0.058 * length(wind()) + 0.40 * sea_storm();
 }
 
 /*
@@ -318,10 +326,14 @@ vec3 sea_swell(ivec2 t, float depth, float time) {
 	D        = (D * 4.0 + xp + xm + yp + ym) / 8.0;
 	vec2 grad = vec2(xp - xm, yp - ym);
 	vec2 in_  = length(grad) > 0.01 ? -normalize(grad) : normalize(wind());    // Towards the shore.
-	float phase = SEA_OMEGA * (time + sea_travel(D)) + noise(w * 0.009) * 1.6 + noise(w * 0.03 + 9.0) * 0.4;
-	float sets  = 0.65 + 0.7 * noise(w * 0.006 + vec2(time * 0.011, -time * 0.007));
+	// A smaller crossing swell drifts in and out of phase with the main
+	// train. Both use the same travel time, so crests bunch up in shoals.
+	float travel = time + sea_travel(D);
+	float phase = SEA_OMEGA * travel + noise(w * 0.009) * 1.9 + noise(w * 0.03 + 9.0) * 0.63;
+	float cross_wave = cos(1.37 * SEA_OMEGA * travel + dot(w, vec2(0.052, 0.037)));
+	float sets = 0.57 + 0.91 * noise(w * 0.012 + vec2(time * 0.031, -time * 0.014));
 	float d     = max(depth, 0.3);
 	float amp   = min(sea_swell_amplitude() * sets * pow(SEA_DEEP / d, 0.25), 0.35 * d);
-	float eta   = amp * cos(phase);
+	float eta   = amp * (0.82 * cos(phase) + 0.18 * cross_wave);
 	return vec3(eta, in_ * eta * sqrt(SEA_G / d));
 }

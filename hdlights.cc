@@ -128,6 +128,11 @@ void Hd_object_table::load() {
 	flat.assign(num, false);
 	dunes.assign(num, false);
 	paved.assign(num, false);
+	snowy.assign(num, false);
+	patch.assign(num, false);
+	snowcap.assign(num, false);
+	patch_frames.clear();
+	slopes.clear();
 	lit_heights.assign(num, -1);
 	surf.assign(num, false);
 	rivers.clear();
@@ -135,6 +140,7 @@ void Hd_object_table::load() {
 	laden.assign(num, false);
 	glass.assign(num, false);
 	gold.assign(num, false);
+	finishes.assign(num, Plain);
 	daylight.assign(num, false);
 	shut.assign(num, false);
 	smoke.assign(num, false);
@@ -279,6 +285,15 @@ void Hd_object_table::load() {
 						glass[shape] = true;
 					}
 				}
+			} else if (cmd == "timber" || cmd == "masonry" || cmd == "wall" || cmd == "brush") {
+				const Finish kind = cmd == "timber" ? Timber : cmd == "masonry" ? Masonry : cmd == "wall" ? Wall : Brush;
+				int shape;
+				while (ls >> shape) {
+					ok = ok && shape >= 0 && shape < num;
+					if (ok) {
+						finishes[shape] = kind;
+					}
+				}
 			} else if (cmd == "gold") {
 				int shape;
 				while (ls >> shape) {
@@ -296,19 +311,68 @@ void Hd_object_table::load() {
 					}
 				}
 			} else if (
-					cmd == "bare" || cmd == "joined" || cmd == "flat" || cmd == "surf" || cmd == "dunes" || cmd == "paved") {
+					cmd == "bare" || cmd == "joined" || cmd == "flat" || cmd == "surf" || cmd == "dunes" || cmd == "paved"
+					|| cmd == "snow" || cmd == "patch" || cmd == "snowcap") {
 				int shape;
 				while (ls >> shape) {
 					ok = ok && shape >= 0 && shape < num;
+					// patch <shape>:<frame>: only that frame of it.
+					if (int frame; ok && cmd == "patch" && ls.peek() == ':') {
+						ls.get();
+						ok = bool(ls >> frame) && frame >= 0;
+						if (ok) {
+							patch_frames.emplace(shape, frame);
+						}
+						continue;
+					}
 					if (ok) {
 						(cmd == "bare"     ? bare
 						 : cmd == "joined" ? joined
 						 : cmd == "flat"   ? flat
 						 : cmd == "dunes"  ? dunes
 						 : cmd == "paved"  ? paved
+						 : cmd == "snow"   ? snowy
+						 : cmd == "patch"  ? patch
+						 : cmd == "snowcap" ? snowcap
 										   : surf)[shape] = true;
+						if (cmd == "snow") {    // (Lit as snow too.)
+							shape_materials.emplace_back(shape, Gbuf::Snow);
+						}
 					}
 				}
+			} else if (cmd == "slope") {
+				// slope <way> <shape>:<frame> ...
+				std::string way;
+				ok          = bool(ls >> way);
+				uint8 kind  = 0;
+				if (ok && way.rfind("in-", 0) == 0) {
+					kind = Gbuf_stamp::Ramp_inner;
+					way  = way.substr(3);
+				}
+				for (const char c : way) {
+					kind |= c == 'e'   ? Gbuf_stamp::Ramp_east
+							: c == 'w' ? Gbuf_stamp::Ramp_west
+							: c == 's' ? Gbuf_stamp::Ramp_south
+							: c == 'n' ? Gbuf_stamp::Ramp_north
+									   : 0;
+					ok = ok && (c == 'e' || c == 'w' || c == 's' || c == 'n');
+				}
+				ok = ok && !way.empty() && way.size() <= 2
+					 && (kind & (Gbuf_stamp::Ramp_east | Gbuf_stamp::Ramp_west)) != (Gbuf_stamp::Ramp_east | Gbuf_stamp::Ramp_west)
+					 && (kind & (Gbuf_stamp::Ramp_south | Gbuf_stamp::Ramp_north))
+								!= (Gbuf_stamp::Ramp_south | Gbuf_stamp::Ramp_north);
+				int  shape;
+				int  frame;
+				char colon;
+				int  count = 0;
+				while (ok && ls >> shape) {
+					ok = bool(ls >> colon >> frame) && colon == ':' && shape >= 0 && shape < num && frame >= 0;
+					if (ok) {
+						slopes[{shape, frame}] = kind;
+						count++;
+					}
+				}
+				ok = ok && count > 0;
 			} else if (cmd == "height") {
 				// height <shape> <lifts>
 				int shape;
@@ -410,7 +474,8 @@ void Hd_object_table::load() {
 				std::string kind;
 				ok = bool(ls >> which >> kind)
 					 && (kind == "solid" || kind == "rounded" || kind == "stone" || kind == "roof" || kind == "water" || kind == "swamp" || kind == "forest"
-						|| kind == "grass" || kind == "sand" || kind == "track" || kind == "void" || kind == "polished" || kind == "cave");
+						|| kind == "grass" || kind == "sand" || kind == "track" || kind == "void" || kind == "polished" || kind == "cave"
+						|| kind == "snow" || kind == "lava");
 				const size_t colon = which.find(':');
 				int          shape = -1;
 				int          frame = -1;
@@ -432,6 +497,8 @@ void Hd_object_table::load() {
 											 : kind == "void"	 ? Gbuf::Void
 											 : kind == "polished" ? Gbuf::Polished
 											 : kind == "cave"	 ? Gbuf::Cave
+											 : kind == "snow"	 ? Gbuf::Snow
+											 : kind == "lava"	 ? Gbuf::Lava
 																 : Gbuf::Solid;
 					if (frame >= 0) {
 						frame_materials[{shape, frame}] = m;
@@ -581,6 +648,13 @@ bool Hd_object_table::is_glass(int shape) {
 	return shape >= 0 && size_t(shape) < glass.size() && glass[shape];
 }
 
+Hd_object_table::Finish Hd_object_table::finish(int shape) {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	return shape >= 0 && size_t(shape) < finishes.size() ? finishes[shape] : Plain;
+}
+
 bool Hd_object_table::is_gold(int shape) {
 	if (loaded_game != Game::get_game_type()) {
 		load();
@@ -635,6 +709,46 @@ int Hd_object_table::lit_height(int shape) {
 		load();
 	}
 	return shape >= 0 && size_t(shape) < lit_heights.size() ? lit_heights[shape] : -1;
+}
+
+bool Hd_object_table::is_snow(int shape) {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	return shape >= 0 && size_t(shape) < snowy.size() && snowy[shape];
+}
+
+uint8 Hd_object_table::slope(int shape, int frame) {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	if (slopes.empty()) {
+		return 0;
+	}
+	const auto found = slopes.find({shape, frame});
+	return found != slopes.end() ? found->second : 0;
+}
+
+bool Hd_object_table::has_slopes() {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	return !slopes.empty();
+}
+
+bool Hd_object_table::is_snowcap(int shape) {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	return shape >= 0 && size_t(shape) < snowcap.size() && snowcap[shape];
+}
+
+bool Hd_object_table::is_patch(int shape, int frame) {
+	if (loaded_game != Game::get_game_type()) {
+		load();
+	}
+	return shape >= 0 && size_t(shape) < patch.size()
+		   && (patch[shape] || (!patch_frames.empty() && patch_frames.count({shape, frame}) != 0));
 }
 
 bool Hd_object_table::is_surf(int shape) {

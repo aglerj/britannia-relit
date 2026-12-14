@@ -24,6 +24,8 @@ bundle: ${EXE_TARGET}
 	  $(bundle_name)/Contents/Resources/data
 	mkdir -p $(bundle_name)/Contents/Resources/data/luts
 	$(INSTALL_DATA) $(srcdir)/data/luts/*.cube $(bundle_name)/Contents/Resources/data/luts
+	mkdir -p $(bundle_name)/Contents/Resources/data/frame
+	$(INSTALL_DATA) $(srcdir)/data/frame/*.png $(bundle_name)/Contents/Resources/data/frame
 	mkdir -p $(bundle_name)/Contents/Resources/data/relit_sounds
 	$(INSTALL_DATA) $(srcdir)/data/relit_sounds/*.ogg $(srcdir)/data/relit_sounds/LICENSE.txt $(bundle_name)/Contents/Resources/data/relit_sounds
 	mkdir -p $(bundle_name)/Contents/Resources/data/relit_sounds/ambient

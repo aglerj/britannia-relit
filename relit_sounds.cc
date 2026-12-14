@@ -114,16 +114,16 @@ bool Relit_sounds::have(const std::string& name) {
 	return !get(name).takes.empty();
 }
 
-void Relit_sounds::play(const std::string& name, int volume) {
+bool Relit_sounds::play(const std::string& name, int volume) {
 	if (!enabled() || volume <= 0) {
-		return;
+		return false;
 	}
 	Sound& s = get(name);
 	if (s.takes.empty()) {
-		return;
+		return false;
 	}
 	const std::vector<char>& d = s.takes[size_t(pick(s))];
-	Audio::get_ptr()->copy_and_play_sfx(reinterpret_cast<const uint8*>(d.data()), uint32(d.size()), false, volume);
+	return Audio::get_ptr()->copy_and_play_sfx(reinterpret_cast<const uint8*>(d.data()), uint32(d.size()), false, volume) >= 0;
 }
 
 void Relit_sounds::loop(const std::string& name, int volume) {
@@ -170,6 +170,10 @@ std::string Relit_sounds::footstep_name(const Actor* act) {
 	Hd_object_table&     table  = Hd_object_table::get();
 	const Gbuf::Material m      = table.material(flat.get_shapenum(), flat.get_framenum());
 	const bool           inside = gwin->is_main_actor_inside();
+	// Ground that is always snow or ice.
+	if (!gwin->is_in_dungeon() && table.is_snow(flat.get_shapenum()) && !flat.get_info().is_water()) {
+		return "step_snow";
+	}
 	// Snow lying on open ground.
 	if (!inside && !gwin->is_in_dungeon() && Climate::active() && (m == Gbuf::Grass || m == Gbuf::Sand || m == Gbuf::Track)) {
 		if (Climate::ground_at(t.tx, t.ty, double(gwin->get_clock()->get_total_minutes())).snow > 0.35f) {

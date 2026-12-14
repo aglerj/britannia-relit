@@ -44,6 +44,12 @@ namespace Pentagram {
 			return the_audio_mixer;
 		}
 
+		// Sees everything mixed for the speakers (the screen recorder takes
+		// the game's sound from here).  Runs on the audio thread: samples are
+		// interleaved 16-bit, frames of 'channels' each.
+		using Tap = void (*)(const sint16* samples, size_t frames, int rate, int channels);
+		static void set_tap(Tap t);
+
 		void reset();
 
 		sint32 playSample(

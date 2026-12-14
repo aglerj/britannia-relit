@@ -180,7 +180,16 @@ void Voice_over::read_config() {
 	std::string s;
 	config->value("config/audio/speech/voiceover", s, "yes");
 	enabled = s != "no";
-	config->value("config/audio/speech/voiceover_path", s, "<DATA>/voice/" + Game::get_gametitle());
+	// The pack named in the settings is Black Gate's (the setup screen's
+	// "Voices" row).  Another game has its own, under its own settings or
+	// in the data folder: its conversations share function numbers with
+	// Black Gate's, so that pack's clips would be spoken over its lines.
+	const std::string own = "<DATA>/voice/" + Game::get_gametitle();
+	if (Game::get_game_type() == BLACK_GATE) {
+		config->value("config/audio/speech/voiceover_path", s, own);
+	} else {
+		config->value("config/disk/game/" + Game::get_gametitle() + "/voiceover_path", s, own);
+	}
 	root = get_system_path(s);
 	if (!root.empty() && root.back() != '/') {
 		root += '/';

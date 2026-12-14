@@ -36,6 +36,8 @@ private:
 	int                    scaling;
 	int                    scaler;
 	int                    fullscreen;
+	bool                   framed   = false;    // Full screen with the picture at its window's size (screenframe.h).
+	bool                   o_framed = false;
 	uint32                 game_resolution;
 	std::vector<uint32>    resolutions;
 	std::vector<uint32>    win_resolutions;
@@ -124,8 +126,13 @@ public:
 		fill_mode = f_mode;
 	}
 
+	// The sizes on offer are a window's, also for the picture in a frame.
+	bool whole_screen() const {
+		return fullscreen && !framed;
+	}
+
 	void toggle_resolution(int state) {
-		if (fullscreen) {
+		if (whole_screen()) {
 			resolution = resolutions[state];
 		} else {
 			resolution = win_resolutions[state];
@@ -141,12 +148,13 @@ public:
 		rebuild_dynamic_buttons();
 	}
 
-	void toggle_fullscreen(int state) {
+	void toggle_fullscreen(int state) {    // 0 a window, 1 full screen, 2 full screen with a frame.
+		framed = state == 2;
 		if (share_settings) {
-			fullscreen = state;
+			fullscreen = state != 0;
 			rebuild_dynamic_buttons();
 		} else {
-			load_settings(state);    // overwrites old settings
+			load_settings(state != 0);    // overwrites old settings
 			rebuild_buttons();
 		}
 	}

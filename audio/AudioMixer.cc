@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "MidiDriver.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iostream>
 #include <limits>
 #include <mutex>
@@ -412,6 +413,12 @@ uint32 Pentagram::AudioMixer::GetPlaybackPosition(sint32 instance_id) {
 	return UINT32_MAX;
 }
 
+static std::atomic<AudioMixer::Tap> mixer_tap{nullptr};
+
+void AudioMixer::set_tap(Tap t) {
+	mixer_tap.store(t);
+}
+
 void AudioMixer::sdlAudioCallback(void* userdata, SDL_AudioStream* stream, int len, int maxlen) {
 	ignore_unused_variable_warning(maxlen);
 	auto* mixer = static_cast<AudioMixer*>(userdata);
@@ -436,6 +443,10 @@ void AudioMixer::sdlAudioCallback(void* userdata, SDL_AudioStream* stream, int l
 	//       once for len 0, once for len / 2 1024.
 	mixer->MixAudio(mixer->internal_buffer.data(),
 					newlen * 2);    // mixer->internal_buffer.size() * 2); // len);
+	if (Tap tap = mixer_tap.load()) {
+		const int ch = mixer->stereo ? 2 : 1;
+		tap(mixer->internal_buffer.data(), newlen / ch, mixer->sample_rate, ch);
+	}
 	SDL_PutAudioStreamData(stream, mixer->internal_buffer.data(),
 						   newlen * 2);    // mixer->internal_buffer.size() * 2); // len);
 }

@@ -33,8 +33,10 @@ layout(set = 2, binding = 1) uniform sampler2D u_gbuf;
 layout(set = 2, binding = 2) uniform sampler2D u_nbuf;
 layout(set = 2, binding = 3) uniform sampler2D u_ceil;    // Hidden roofs.
 layout(set = 2, binding = 4) uniform sampler2D u_roof;    // Roof map (frame.glsl).
+layout(set = 2, binding = 5) uniform sampler2D u_index;   // Pixels: how far off its texel a swaying tree is.
 
 #define HAS_CEILING 1
+#define HAS_SWAY 1
 #define HAS_ROOFS 1
 
 #include "frame.glsl"
@@ -61,12 +63,16 @@ void main() {
 	}
 	// The points are turned from texel to texel (a 4x4 ordered pattern,
 	// fixed to the world, which the blur after averages out evenly).
-	ivec2     w         = ivec2(floor(P.xy + env2.zw)) & 3;
+	ivec2     w         = sway_cell(u_index, texel, ivec2(floor(P.xy + env2.zw)));    // (A swaying tree's keep their own.)
 	const int bayer[16] = int[](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	float     turn      = float(bayer[w.y * 4 + w.x]) / 16.0;
+	sway_jitter         = sway_spot(w);
+	// (A swaying tree's texel: from where it stands, between the texels.)
+	P.xy += sway_of(u_index, texel);
 	vec3 T = normalize(abs(N.z) < 0.9 ? cross(N, vec3(0.0, 0.0, 1.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
 	vec3 B = cross(N, T);
 	trace_from_person  = (flags & ACTOR) != 0;
+	trace_from_land    = at_mountain_foot(g);
 	trace_from         = P;
 	trace_off_view     = true;    // Off the screen, what the roof map knows is solid counts.
 	// Roofs hidden while the Avatar's inside don't: they'd enclose every
@@ -107,7 +113,7 @@ void main() {
 		vec3 L             = normalize(moon2_dir.xyz);
 		trace_skip_ceiling = false;
 		if (dot(N, L) > -0.2) {
-			moon2 = trace(P, normalize(L + vec3(disc_point(P) * 0.025, 0.0)), moon2_dir.w);
+			moon2 = trace(P, normalize(L + vec3(disc_point(w) * 0.025, 0.0)), moon2_dir.w);
 		}
 	}
 	o_color = vec4(open, moon2, 1.0, 1.0);

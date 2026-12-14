@@ -192,11 +192,20 @@ protected:
 	// the tile last stepped from.  At walk_start it's drawn walk_dx, walk_dy
 	// screen pixels from where it is; that shrinks to nothing over walk_dur
 	// ms (the time between its steps).
-	int    walk_dx = 0, walk_dy = 0;
+	float  walk_dx = 0, walk_dy = 0;
 	Uint32 walk_start = 0, walk_last = 0;
 	int    walk_dur = 0;
 	int    walk_iv  = 0;    // Time between its steps lately.
 	int    walk_sorted = 0; // How far behind its tile (tiles: walk_behind) it was last sorted for painting.
+	// Where it's drawn in the frame shown at drawn_at, in whole pixels from
+	// its tile (snap_walk_offset): what get_walk_offset gives for that frame.
+	// held: the axes (1 x, 2 y) it was kept in step with the view on, and
+	// how far from the camera actor it was drawn on them (world pixels).
+	bool          drawn_set = false;
+	Uint32        drawn_at  = 0;
+	int           drawn_dx = 0, drawn_dy = 0;
+	unsigned char held = 0;
+	int           held_x = 0, held_y = 0;
 	// Its last step was straight left (-1) or right (1) on screen, and so
 	// quicker (Game_window::get_walk_sideways) for the party: its legs then
 	// go with the ground it covers, a stride every stride_len pixels, at
@@ -204,6 +213,10 @@ protected:
 	int   walk_side   = 0;
 	float stride_at   = 0;    // Ground covered (pixels).
 	int   stride_from = 0;    // Where it was drawn (world x pixels).
+	// A companion following the Avatar step by step: where it was drawn
+	// (world pixels, to parts of one), and the ground it's covered.
+	float trail_x = 0, trail_y = 0, trail_at = 0;
+	bool  sliding = false;    // Drawn sliding (slide_from), not walking.
 	// When its next step was due (the time queue's events come up to a frame
 	// late; timed from when they were due, its pace keeps steady).
 	unsigned long step_due = 0;
@@ -435,21 +448,48 @@ public:
 	// Smooth walking: how far from its tile it's drawn at a time (screen
 	// pixels), and whether it's still on its way.
 	void get_walk_offset(Uint32 now, int& dx, int& dy) const {
+		if (drawn_set && now == drawn_at) {    // (As settled for this frame.)
+			dx = drawn_dx;
+			dy = drawn_dy;
+			return;
+		}
+		float fx;
+		float fy;
+		get_walk_offset_f(now, fx, fy);
+		dx = int(fx);
+		dy = int(fy);
+	}
+
+	// The same, to parts of a pixel.
+	void get_walk_offset_f(Uint32 now, float& dx, float& dy) const {
 		const int el = int(now - walk_start);
 		if (walk_dur <= 0 || el >= walk_dur) {
 			dx = dy = 0;
 			return;
 		}
-		const int left = walk_dur - std::max(el, 0);
-		dx             = (walk_dx * left) / walk_dur;
-		dy             = (walk_dy * left) / walk_dur;
+		const float left = float(walk_dur - std::max(el, 0)) / float(walk_dur);
+		dx               = walk_dx * left;
+		dy               = walk_dy * left;
 	}
+
+	// Once a frame while it's on its way (Game_window::update_smooth_walk):
+	// settle the whole pixel it's drawn at.  On the axes in 'lock' (1 x, 2
+	// y) the view is moving with the camera actor 'cam', a whole pixel at a
+	// time as it goes: there it's drawn a whole number of pixels from that
+	// actor, so it moves over the screen as it gains or falls behind, and no
+	// other way.  (Each rounded for itself, it went a pixel on and a pixel
+	// back on the screen many times a second: the companions shook as they
+	// walked.)  'last': the frame before.
+	void snap_walk_offset(Uint32 now, Uint32 last, const Actor* cam, int lock);
 
 	void update_stride(Uint32 now);    // (Each frame, while it's on its way.)
 
 	// How far behind the Avatar on a full run (tiles) a companion is drawn
 	// trailing, at most; 0: they keep up.  (The dev script's 'lag'.)
 	static float walk_lag;
+	// Companions drawn in step with the view (snap_walk_offset); the dev
+	// script's 'walksnap'.
+	static bool walk_snap;
 
 	// Whole tiles it's drawn behind its tile by, 'd' screen pixels off it;
 	// up to a tile is the step it's taking.

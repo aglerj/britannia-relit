@@ -49,6 +49,7 @@
 #include "vgafile.h"
 #include "gameclk.h"
 #include "palette.h"
+#include "treelayer.h"
 #include "gamewin.h"
 #include "monsters.h"
 #include "mouse.h"
@@ -1140,6 +1141,11 @@ namespace {
 					  << ms / double(std::max<size_t>(1, chunks.size() * n)) << " ms a chunk" << std::endl;
 			gwin->set_all_dirty();
 			return 50;
+		} else if (cmd == "parallax") {    // parallax [s]: motion parallax (post.frag; 0 none; not saved).
+			in >> Light_frame::get().parallax;
+			std::cout << "[dev] parallax " << Light_frame::get().parallax << std::endl;
+			gwin->set_all_dirty();
+			return 50;
 		} else if (cmd == "skippass") {    // skippass <mask>: leave out screen passes for timing (1 water, 2 air, 4 post).
 			in >> Light_frame::get().skip_passes;
 			gwin->set_all_dirty();
@@ -1543,6 +1549,12 @@ namespace {
 			const TileRect pr = gwin->get_paint_rect();
 			std::cout << "[dev]   paint margin " << gwin->get_win()->get_paint_margin() << ", painted area " << pr.x << ","
 					  << pr.y << " " << pr.w << "x" << pr.h << std::endl;
+			for (const Sun_window& w : Light_frame::get().sun_windows) {
+				std::cout << "[dev]   sun window at screen " << w.x - w.sill << "," << w.y - w.sill << " sill " << w.sill
+						  << " size " << 2 * w.half_width << "x" << w.height << " out " << w.out_x << "," << w.out_y
+						  << " strength " << w.strength << " centre RGB " << w.glass[1][0] << "," << w.glass[1][1] << ","
+						  << w.glass[1][2] << std::endl;
+			}
 			for (const Opening& o : Light_frame::get().openings) {
 				std::cout << "[dev]   " << (o.window ? "window" : "doorway") << " at screen " << int(o.x - o.z) << ","
 						  << int(o.y - o.z) << " in " << o.in_x << "," << o.in_y << " half width " << o.half_width;
@@ -1839,13 +1851,13 @@ namespace {
 			int gy;
 			gwin->get_win()->screen_to_game(wx, wy, false, gx, gy);
 			Game_object* obj = gwin->find_object(gx, gy);
+			int gtx, gty;
+			gwin->ground_tile_at(gx, gy, gtx, gty);
+			gwin->world_pixel(gx, gy);
 			const int    tx  = (gwin->get_scrolltx() + gx / c_tilesize) % c_num_tiles;
 			const int    ty  = (gwin->get_scrollty() + gy / c_tilesize) % c_num_tiles;
 			Map_chunk*   chunk = gwin->get_map()->get_chunk(tx / c_tiles_per_chunk, ty / c_tiles_per_chunk);
 			const ShapeID flat = chunk->get_flat(tx % c_tiles_per_chunk, ty % c_tiles_per_chunk);
-			int gtx;
-			int gty;
-			gwin->ground_tile_at(gx, gy, gtx, gty);
 			if (gtx != tx || gty != ty) {
 				std::cout << "[dev]   (the ground drawn there, raised: tile " << gtx << " " << gty << ")" << std::endl;
 			}
@@ -2033,6 +2045,67 @@ namespace {
 			std::cout << "[dev] order: rule " << (Game_object::order_beside ? "on" : "off") << ", circles "
 					  << (Game_render::plain_order ? "off" : "on") << std::endl;
 			return 0;
+		} else if (cmd == "sway") {
+			// sway [off|on|check|hold|clock|<times>]: the trees drawn apart, swaying in
+			// the wind (treelayer.h): off (painted the old way, still), on,
+			// or how far they sway (1: as made; 0: drawn apart but still);
+			// check: whether the picture with the trees put back equals
+			// the picture painted the old way.  Alone: what's on their
+			// sheet.
+			std::string what;
+			in >> what;
+			if (what == "off" || what == "on") {
+				Tree_layer::get().set_off(what == "off");
+				gwin->set_all_dirty();
+			} else if (what == "check") {
+				// (Then everything's painted anew: the trees start afresh.)
+				std::string dump;
+				in >> dump;
+				std::cout << "[dev]   sway check: ";
+				Tree_layer::get().check(gwin, std::cout, dump);
+				return 0;
+			} else if (what == "hold") {
+				// hold [dx]: every crown held that far aside (texels),
+				// not swaying: a picture that stands still, to compare.
+				Light_frame::Tree_sheet& sheet = Light_frame::get().tree_sheet;
+				sheet.held = bool(in >> sheet.hold);
+				return 0;
+			} else if (what == "mesh") {
+				// mesh <file>: the meshes the trees are next drawn as,
+				// written out (each corner at rest, and how far it's moved).
+				in >> Light_frame::get().tree_sheet.dump_mesh;
+				gwin->set_all_dirty();
+				return 200;
+			} else if (what == "bend") {
+				// bend: how far the tops of the trees in view are bent
+				// just now (texels: least, mean, most), and how hard the
+				// weather's tossing them.
+				const Light_frame&        f    = Light_frame::get();
+				const std::vector<float>& bent = f.tree_sheet.bent;
+				float                     lo   = 0;
+				float                     hi   = 0;
+				float                     sum  = 0;
+				for (size_t i = 0; i < bent.size(); i++) {
+					lo = i == 0 ? bent[i] : std::min(lo, bent[i]);
+					hi = i == 0 ? bent[i] : std::max(hi, bent[i]);
+					sum += bent[i];
+				}
+				std::cout << "[dev]   sway bend: " << bent.size() << " trees " << lo << " " << (bent.empty() ? 0.0f : sum / float(bent.size()))
+						  << " " << hi << " wind " << f.tree_wind << std::endl;
+				return 0;
+			} else if (what == "clock") {
+				// clock [seconds]: the shaders' clock held there (alone:
+				// runs again), so two pictures can be compared.
+				float at = -1.0f;
+				in >> at;
+				Light_frame::get().tree_sheet.clock = at;
+				return 0;
+			} else if (!what.empty()) {
+				Tree_layer::get().set_sway(float(std::atof(what.c_str())));
+			}
+			std::cout << "[dev]   ";
+			Tree_layer::get().report(std::cout);
+			return 0;
 		} else if (cmd == "painttime") {
 			// painttime [n]: the view painted whole n times (the CPU's part:
 			// nothing presented), the average and the least it took; and
@@ -2083,6 +2156,16 @@ namespace {
 			}
 			std::cout << "[dev] lag " << Actor::walk_lag << ": that many tiles back companions hurry at a run's pace (a full run leaves them a little short of it)"
 					  << std::endl;
+			return 0;
+		} else if (cmd == "walksnap") {
+			// walksnap on|off: companions drawn in step with the view as it
+			// follows the Avatar (off: each rounded to the pixel for itself,
+			// as before, for comparing).
+			std::string a;
+			if (in >> a) {
+				Actor::walk_snap = a != "off";
+			}
+			std::cout << "[dev] walksnap " << (Actor::walk_snap ? "on" : "off") << std::endl;
 			return 0;
 		} else if (cmd == "walkers") {
 			// walkers: the party's tiles, and how far from them each is
@@ -2652,6 +2735,26 @@ void Dev_script::tick() {
 				  << gw->prof_lights << " " << gw->prof_present << " tile "
 				  << (gw->get_main_actor() ? gw->get_main_actor()->get_tile().tx : 0) << " frame "
 				  << (gw->get_main_actor() ? gw->get_main_actor()->get_framenum() : 0);
+		// Where the Avatar and each companion is drawn (screen pixels, on its
+		// way between tiles), and its frame: how evenly they walk.
+		{
+			auto drawn = [&](Actor* a) {
+				int x = 0;
+				int y = 0;
+				gw->get_shape_location(a, x, y);
+				std::cout << " " << x << " " << y << " " << a->get_framenum();
+			};
+			if (gw->get_main_actor()) {
+				std::cout << " walk";
+				drawn(gw->get_main_actor());
+				Party_manager* pm = gw->get_party_man();
+				for (int i = 0; i < pm->get_count(); i++) {
+					if (Actor* n = gw->get_npc(pm->get_member(i))) {
+						drawn(n);
+					}
+				}
+			}
+		}
 		// What might have made the frame long: superchunks read in, the
 		// hills' land made, chunks sorted again (since the last line; ms).
 		static int    last_reads   = 0;

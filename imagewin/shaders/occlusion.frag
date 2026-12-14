@@ -30,8 +30,10 @@ layout(set = 2, binding = 1) uniform sampler2D u_gbuf;
 layout(set = 2, binding = 2) uniform sampler2D u_nbuf;
 layout(set = 2, binding = 3) uniform sampler2D u_ceil;    // Hidden roofs.
 layout(set = 2, binding = 4) uniform sampler2D u_roof;    // Roof map (frame.glsl).
+layout(set = 2, binding = 5) uniform sampler2D u_index;   // Pixels: how far off its texel a swaying tree is.
 
 #define HAS_CEILING 1
+#define HAS_SWAY 1
 #define HAS_ROOFS 1
 
 #include "frame.glsl"
@@ -87,6 +89,30 @@ float contact_shadow(vec3 P, vec3 N) {
 	return clamp(1.0 - occ / 8.0 * pass.y, 0.0, 1.0);
 }
 
+// Short, soft contact beneath each visible walker. Compare the receiver
+// to the actual foot height so an upper floor cannot shadow the one below.
+// Use the strongest contact where several people stand together.
+float foot_shadow(vec3 floor_p) {
+	float shade = 0.0;
+	for (int i = 0; i < int(counts.z + 0.5); ++i) {
+		vec4 foot = walkers[2 * i];
+		vec2 d = (floor_p.xy - floor_p.z) - (foot.xy - foot.z);
+		float r = clamp(foot.w * 2.7, 1.0, 12.0);
+		if (abs(d.x - 0.7) > r || abs(d.y - 1.0) > r || abs(floor_p.z - foot.z) > 3.5) {
+			continue;
+		}
+		vec4 body = walkers[2 * i + 1];
+		if (body.z >= 3.5 || body.w <= 0.0) {    // Ships and splashes.
+			continue;
+		}
+		// The boots extend just past the tile centre, along the projection.
+		d = (d - vec2(0.7, 1.0)) / vec2(r, r * 0.64);
+		float level = 1.0 - smoothstep(0.75, 3.5, abs(floor_p.z - foot.z));
+		shade = max(shade, level * (1.0 - smoothstep(0.02, 1.0, dot(d, d))));
+	}
+	return 1.0 - 0.68 * shade;
+}
+
 void main() {
 	ivec2 texel = ivec2(floor(v_uv * tex_size.xy));
 	vec4  g     = texelFetch(u_gbuf, texel, 0);
@@ -105,10 +131,16 @@ void main() {
 		P.z += land_under(g, texel) - g.r * 255.0;
 	}
 	int  first = int(pass.x + 0.5);
-	vec2 disc  = disc_point(P);
+	// (A swaying tree's texels keep their own places in the pattern, and
+	// the rays start from where the tree stands, between the texels.)
+	ivec2 cell = sway_cell(u_index, texel, ivec2(floor(P.xy + env2.zw)));
+	vec2  disc = disc_point(cell);
+	sway_jitter = sway_spot(cell);
+	P.xy += sway_of(u_index, texel);
 	trace_from_person = (flags_of(g) & ACTOR) != 0;
 	trace_from        = P;
 	if (first == 0) {
+		trace_from_land = at_mountain_foot(g);
 		vec3  L   = normalize(sun_dir.xyz);
 		// (The sun's a little soft at the edges too: long shadows at dawn
 		// and dusk blur towards their ends.)
@@ -117,6 +149,13 @@ void main() {
 		// (Indoors the sky's light is dimmed in lighting.frag, by the roof
 		// map, which knows roofs off the screen too.)
 		float ambient = contact_shadow(P, N);
+		trace_from_land = false;    // Local lights must still stop at the cliff.
+		int mat = material_of(g);
+		if (fx_detail() && !trace_from_person && (flags_of(g) & FACE_MASK) == FACE_TOP
+			&& mat != MAT_WATER && mat != MAT_LAVA && mat != MAT_VOID
+			&& ((flags_of(g) & GROUND) != 0 || mat == MAT_SOLID || mat == MAT_POLISHED)) {
+			ambient *= foot_shadow(P - N);
+		}
 		o_color       = vec4(sun, ambient, light_visibility(0, P, disc), light_visibility(1, P, disc));
 	} else {
 		o_color = vec4(light_visibility(first, P, disc), light_visibility(first + 1, P, disc), light_visibility(first + 2, P, disc),

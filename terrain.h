@@ -48,8 +48,8 @@ public:
 		float shading = 2;
 		// Dunes in the desert (hd_lights.txt 'dunes'): how high, and how far
 		// apart their crests.
-		float dunes       = 6;
-		float dune_length = 14;
+		float dunes       = 8;
+		float dune_length = 21;
 	};
 
 	static Terrain& get();
@@ -114,8 +114,9 @@ public:
 	}
 
 	// Heights, quarter units, of corners tx0..tx0+w-1 by ty0..ty0+h-1 into
-	// 'out' (row by row, 'stride' apart).
-	void fill(int tx0, int ty0, int w, int h, uint8* out, int stride);
+	// 'out' (row by row, 'stride' apart). Optional desert coverage uses
+	// the same layout, fading out towards other ground and the sea.
+	void fill(int tx0, int ty0, int w, int h, uint8* out, int stride, uint8* desert = nullptr);
 
 	// The height (world units) at world pixel wx, wy (at lift 0), between
 	// the corners round it.
@@ -191,6 +192,7 @@ private:
 	// The land as made (make()), before it's held level round buildings.
 	struct Raw_heights {
 		uint16 land[16 * 16];     // Corner heights (quarter units), held level only by water.
+		uint8  desert[16 * 16];   // Coverage of inland dunes, 0-255.
 		uint8  wkeep[16 * 16];    // How far water holds each corner down (255: not at all).
 		uint8  built[16 * 16];    // Tiles built on (1), that the land's held level round.
 		bool   complete;

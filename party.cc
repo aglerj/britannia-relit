@@ -37,6 +37,7 @@ Modified 2026 for the Britannia Relit fork (HD lighting, smooth walking).
 #include "ignore_unused_variable_warning.h"
 #include "schedule.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -192,6 +193,7 @@ void Party_manager::update_party_status(Actor* npc) {
  */
 
 void Party_manager::link_party() {
+	reset_trail();
 	// avatar is a party member too
 	gwin->get_main_actor()->set_flag(Obj_flags::in_party);
 	// You own your own stuff.
@@ -277,10 +279,8 @@ static const int right_offsets[4][2] = {
  *  control of the user.
  */
 
-void Party_manager::get_followers(int dir    // Direction (0-7) Avatar just stepped.
-) {
-	validcnt  = 0;    // Get party members to control.
-	party_dir = dir & 7;
+void Party_manager::get_followers(int dir, const Tile_coord& from) {
+	validcnt = 0;
 	for (size_t i = 0; i < party_count; i++) {
 		Actor* npc = gwin->get_npc(party[i]);
 		if (!npc || npc->get_flag(Obj_flags::asleep) || npc->get_flag(Obj_flags::paralyzed) || npc->is_dead()) {
@@ -294,8 +294,13 @@ void Party_manager::get_followers(int dir    // Direction (0-7) Avatar just step
 			valid[validcnt++] = npc;
 		}
 	}
-	if (validcnt) {
-		move_followers(gwin->get_main_actor(), -1, dir);
+	if (validcnt && gwin->is_smooth_walk()) {
+		follow_trail(from);
+	} else {
+		reset_trail();
+		if (validcnt) {
+			move_followers(gwin->get_main_actor(), -1, dir);
+		}
 	}
 }
 
@@ -322,36 +327,8 @@ void Party_manager::move_followers(
 	Actor*    rnpc = (rnum == -1 || static_cast<unsigned>(rnum) >= validcnt) ? nullptr : valid[rnum];
 	int       ldir = -1;
 	int       rdir = -1;
-	Tile_coord lpos = pos + Tile_coord(left_offsets[dir4][0], left_offsets[dir4][1], 0);
-	Tile_coord rpos = pos + Tile_coord(right_offsets[dir4][0], right_offsets[dir4][1], 0);
-	if (gwin->is_smooth_walk()) {
-		// A tile further back (the figures are drawn three tiles big: two
-		// apart, they were always over each other).
-		static const int back[4][2] = {
-				{ 0,  1}, // North.
-				{-1,  0}, // East.
-				{ 0, -1}, // South.
-				{ 1,  0}
-        };    // West.
-		lpos = lpos + Tile_coord(back[dir4][0], back[dir4][1], 0);
-		rpos = rpos + Tile_coord(back[dir4][0], back[dir4][1], 0);
-		// Each keeps to the side it's on: turning round (say) swaps left
-		// and right, which had them both cross close behind the leader
-		// (drawn going through them).
-		auto d2 = [](const Actor* a, const Tile_coord& t) {
-			const Tile_coord p  = a->get_tile();
-			const int        dx = Tile_coord::delta(p.tx, t.tx);
-			const int        dy = Tile_coord::delta(p.ty, t.ty);
-			return dx * dx + dy * dy;
-		};
-		const bool swap = lnpc && rnpc ? d2(lnpc, rpos) + d2(rnpc, lpos) < d2(lnpc, lpos) + d2(rnpc, rpos)
-						  : lnpc       ? d2(lnpc, rpos) < d2(lnpc, lpos)
-						  : rnpc       ? d2(rnpc, lpos) < d2(rnpc, rpos)
-									   : false;
-		if (swap) {
-			std::swap(lpos, rpos);
-		}
-	}
+	const Tile_coord lpos = pos + Tile_coord(left_offsets[dir4][0], left_offsets[dir4][1], 0);
+	const Tile_coord rpos = pos + Tile_coord(right_offsets[dir4][0], right_offsets[dir4][1], 0);
 	// Have each take a step.
 	if (lnpc) {
 		ldir = step(lnpc, npc, dir, lpos);
@@ -542,9 +519,6 @@ static bool Take_best_step(
 	if (!best_in_way) {    // Nobody in way?
 		return npc->step(best, frame);
 	}
-	if (Game_window::get_instance()->is_smooth_walk()) {
-		return false;    // (Swapping places, they'd be drawn going through each other: wait a step.)
-	}
 	best = best_in_way->get_tile();    // Swap positions.
 	Game_object_shared npc_keep;
 	Game_object_shared best_keep;
@@ -594,40 +568,6 @@ int Party_manager::step(
 		const Tile_coord& dest       // Destination tile.
 ) const {
 	Tile_coord       pos = npc->get_tile();    // Current position.
-	// Smooth walking: ahead of the Avatar (who's turned back, say) and in
-	// his way, it steps out of it, rather than waiting till he bumps into it
-	// (and walks round, or they swap, drawn going through each other).
-	if (gwin->is_smooth_walk()) {
-		static const int dvx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-		static const int dvy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-		const int        d      = party_dir;
-		auto             along  = [&](const Tile_coord& from, const Tile_coord& p) {
-            return Tile_coord::delta(from.tx, p.tx) * dvx[d] + Tile_coord::delta(from.ty, p.ty) * dvy[d];
-		};
-		auto side = [&](const Tile_coord& from, const Tile_coord& p) {
-			return Tile_coord::delta(from.tx, p.tx) * dvy[d] - Tile_coord::delta(from.ty, p.ty) * dvx[d];
-		};
-		const Tile_coord apos = gwin->get_main_actor()->get_tile();
-		const int        lane = (d & 1) ? 3 : 2;    // (In the way: within a tile or so of the Avatar's line.)
-		if (along(apos, pos) > 0 && std::abs(side(apos, pos)) < lane) {
-			const int s = side(apos, pos);
-			for (const int turn : {2, 6}) {    // Out of the way, the nearer side first.
-				const int  sdir = (d + (s < 0 ? 8 - turn : turn)) % 8;
-				Tile_coord to   = pos.get_neighbor(sdir);
-				if (std::abs(side(apos, to)) > std::abs(s) && !npc->is_blocked(to)) {
-					Frames_sequence* frames     = npc->get_frames(sdir);
-					int&             step_index = npc->get_step_index();
-					if (!step_index) {
-						step_index = frames->find_unrotated(npc->get_framenum());
-					}
-					if (npc->step(to, frames->get_next(step_index))) {
-						return sdir;
-					}
-					frames->decrement(step_index);
-				}
-			}
-		}
-	}
 	const Tile_coord to = Get_step_tile(pos, dest, dir);
 	if (to.tx == pos.tx && to.ty == pos.ty) {
 		return dir;    // Not moving.
@@ -655,6 +595,167 @@ int Party_manager::step(
 		return dir;
 	}
 	return Get_dir_from(npc, pos);
+}
+
+// Main_actor::step will ask the blocker to move aside, with the usual
+// collision checks. Only plan on it for a free, standing companion.
+bool Party_manager::can_yield(Actor* npc) {
+	if (!npc || npc->get_party_id() < 0 || !npc->can_act() || npc->is_moving() || npc->in_usecode_control()) {
+		return false;
+	}
+	return npc->get_schedule_type() == Schedule::follow_avatar && (npc->get_framenum() & 15) <= 2;
+}
+
+// Smooth formation walking. Each companion follows the same trail at a
+// different delay. Keep the actual tiles (including lift) so a turn reaches
+// the back of the party when they reach the corner.
+void Party_manager::follow_trail(const Tile_coord& from) {
+	Actor*           avatar = gwin->get_main_actor();
+	const Tile_coord head   = avatar->get_tile();
+	if (head.distance_2d(from) != 1) {
+		reset_trail();
+		return;
+	}
+	if (!trail_length || trail[0] != from || (trail_length > 1 && trail[1] == head)) {
+		// New route or doubling back. Let the Avatar pass before following.
+		reset_trail();
+		trail[0]     = from;
+		trail_length = 1;
+	}
+	trail_length = std::min(trail_length + 1, trail.size());
+	std::move_backward(trail.begin(), trail.begin() + trail_length - 1, trail.begin() + trail_length);
+	trail[0] = head;
+	for (size_t i = 0; i < validcnt; ++i) {
+		Actor*    npc = valid[i];
+		const int id  = npc->get_party_id();
+		if (id < 0 || id >= EXULT_PARTY_MAX || npc->is_pos_invalid() || npc->get_map() != avatar->get_map()
+			|| !npc->can_act() || npc->in_usecode_control() || npc->in_queue() || npc->get_schedule_type() == Schedule::wait
+			|| npc->get_schedule_type() == Schedule::combat) {
+			continue;
+		}
+		follow_step(npc, id);
+		// Stepping on an egg can move the entire party.
+		if (!trail_length || avatar->get_tile() != head) {
+			break;
+		}
+	}
+}
+
+void Party_manager::follow_step(Actor* npc, int id) {
+	const Tile_coord pos  = npc->get_tile();
+	const Tile_coord head = trail[0];
+	const int        gap  = trail_gap(id);
+	const int        dist = pos.distance_2d(head);
+	const int        dx   = Tile_coord::delta(trail[1].tx, head.tx);
+	const int        dy   = Tile_coord::delta(trail[1].ty, head.ty);
+	const int        ax   = Tile_coord::delta(head.tx, pos.tx);
+	const int        ay   = Tile_coord::delta(head.ty, pos.ty);
+	// Yield only in the next two tiles of the Avatar's lane. Otherwise a
+	// companion on the inside of a turn can simply wait for the trail.
+	const bool yield = dist <= 2 && ax * dx + ay * dy > 0 && ax * dy == ay * dx;
+	if (!yield && dist <= gap && trail_length <= size_t(gap)) {
+		return;
+	}
+	const size_t     lag    = std::min(size_t(gap), trail_length - 1);
+	const Tile_coord target = trail[lag];
+	const Tile_coord ahead  = trail[lag > 3 ? lag - 3 : 0];
+	const int        tx     = Tile_coord::delta(target.tx, ahead.tx);
+	const int        ty     = Tile_coord::delta(target.ty, ahead.ty);
+	const int        along  = Tile_coord::delta(pos.tx, target.tx) * tx + Tile_coord::delta(pos.ty, target.ty) * ty;
+	if (!yield && dist <= gap && along <= 0 && pos.distance_2d(target) <= 2) {
+		return;
+	}
+
+	// Stagger the party across the trail in open spaces. The outside
+	// walkers can use either flank. Scale lateral preference down at
+	// tight bends and allow everyone to file through the same doorway.
+	const bool flank = validcnt > 1 && id % 3 != 2;
+	auto       cost  = [&](const Tile_coord& p) {
+		const int x = Tile_coord::delta(target.tx, p.tx);
+		const int y = Tile_coord::delta(target.ty, p.ty);
+		const int z = p.tz - target.tz;
+		int       score = 6 * (x * x + y * y + z * z);
+		if (flank) {
+			// On a straight three-step segment the minimum is two tiles
+			// off centre. Cap the bonus there so it never rewards straying.
+			score -= 8 * std::min(6, std::abs(x * ty - y * tx));
+		}
+		if (p.distance_2d(head) < 2) {
+			score += 18;
+		}
+		for (size_t i = 0; i < validcnt; ++i) {
+			if (valid[i] != npc && !valid[i]->is_pos_invalid()) {
+				const int separation = p.distance(valid[i]->get_tile());
+				score += separation < 2 ? 16 : separation == 2 ? 3 : 0;
+			}
+		}
+		return score;
+	};
+
+	Tile_coord best      = pos;
+	int        best_cost = yield ? max_cost : cost(pos);
+	const int  facing    = npc->get_dir_facing();
+	for (int dir = 0; dir < 8; ++dir) {
+		Tile_coord to = pos.get_neighbor(dir);
+		if (yield && Tile_coord::delta(head.tx, to.tx) * dy == Tile_coord::delta(head.ty, to.ty) * dx) {
+			continue;
+		}
+		if (npc->is_blocked(to)) {
+			continue;
+		}
+		const int turn  = std::abs(dir - facing);
+		const int score = cost(to) + std::min(turn, 8 - turn);
+		if (score < best_cost) {
+			best      = to;
+			best_cost = score;
+		}
+	}
+
+	// A corner, crowd or closed door can separate someone from the trail.
+	// Use the normal pathfinder for recovery only, never restart it per tick.
+	if (retry[id]) {
+		--retry[id];
+	}
+	if (!retry[id] && (dist > gap + 4 || (best == pos && dist > gap + 2))) {
+		retry[id] = 8;
+		// Leave distant off-screen catch-up to the existing schedule.
+		if (dist > gwin->get_win_tile_rect().w * 3 / 2) {
+			npc->follow(gwin->get_main_actor());
+			return;
+		}
+		const int pace  = gwin->get_main_actor()->get_frame_time();
+		const int speed = pace > 0 ? pace - pace / 4 : gwin->get_std_delay();
+		if (npc->walk_path_to_tile(trail[1], speed, 0, 1, 1)) {
+			return;
+		}
+	}
+	if (best == pos) {
+		return;
+	}
+
+	// Face the visible stride. On a run the sprite can still be several
+	// tiles behind its logical position. Keep the current facing near a
+	// diagonal until the other axis is clearly dominant.
+	float ox, oy;
+	npc->get_walk_offset_f(gwin->get_frame_ticks(), ox, oy);
+	const float sx         = float(Tile_coord::delta(pos.tx, best.tx) * c_tilesize) - ox;
+	const float sy         = float(Tile_coord::delta(pos.ty, best.ty) * c_tilesize) - oy;
+	const int   horizontal = sx > 0 ? east : west;
+	const int   vertical   = sy > 0 ? south : north;
+	const float bias_x     = facing == horizontal ? 1.5f : 1.0f;
+	const float bias_y     = facing == vertical ? 1.5f : 1.0f;
+	int         dir        = facing;
+	if (std::max(std::abs(sx), std::abs(sy)) >= 1.0f) {
+		dir = std::abs(sx) * bias_x >= std::abs(sy) * bias_y ? horizontal : vertical;
+	}
+	Frames_sequence* frames = npc->get_frames(dir);
+	int&             index  = npc->get_step_index();
+	if (!index) {
+		index = frames->find_unrotated(npc->get_framenum());
+	}
+	if (!npc->step(best, frames->get_next(index))) {
+		frames->decrement(index);
+	}
 }
 
 Actor* Party_manager::get_actor(int i) const {

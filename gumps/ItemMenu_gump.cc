@@ -273,7 +273,7 @@ void Itemmenu_gump::postCloseActions() {
 		const Tile_coord avaLoc = ava->get_tile();
 		const int        avaX   = gwin->tile_screen_x(avaLoc.tx);
 		const int        avaY   = gwin->tile_screen_y(avaLoc.ty);
-		auto*            tmpObj = gwin->find_object(avaX, avaY);
+		auto*            tmpObj = gwin->find_world_object(avaX, avaY);
 		if (tmpObj != ava) {
 			// Avatar isn't in a good spot...
 			// Let's give up for now :(

@@ -26,6 +26,7 @@
 
 #include "Configuration.h"
 #include "colorlut.h"
+#include "gbuffer.h"
 #include "listfiles.h"
 #include "utils.h"
 
@@ -34,6 +35,7 @@
 #include "shaders/bloom.frag.spv.h"
 #include "shaders/blur.frag.spv.h"
 #include "shaders/crt.frag.spv.h"
+#include "shaders/depth.frag.spv.h"
 #include "shaders/glow.frag.spv.h"
 #include "shaders/lighting.frag.spv.h"
 #include "shaders/mask.frag.spv.h"
@@ -45,6 +47,7 @@
 #include "shaders/sea_foam.frag.spv.h"
 #include "shaders/sea_level.frag.spv.h"
 #include "shaders/shore.frag.spv.h"
+#include "shaders/tree.frag.spv.h"
 #include "shaders/water.frag.spv.h"
 
 #ifdef HAVE_MSL_SHADERS
@@ -54,6 +57,7 @@
 #	include "shaders/bloom.frag.msl.h"
 #	include "shaders/blur.frag.msl.h"
 #	include "shaders/crt.frag.msl.h"
+#	include "shaders/depth.frag.msl.h"
 #	include "shaders/glow.frag.msl.h"
 #	include "shaders/lighting.frag.msl.h"
 #	include "shaders/mask.frag.msl.h"
@@ -64,6 +68,7 @@
 #	include "shaders/sea_foam.frag.msl.h"
 #	include "shaders/sea_level.frag.msl.h"
 #	include "shaders/shore.frag.msl.h"
+#	include "shaders/tree.frag.msl.h"
 #	include "shaders/wake.frag.msl.h"
 #	include "shaders/water.frag.msl.h"
 #	define SHADER_MSL(name) name##_frag_msl
@@ -104,6 +109,7 @@ namespace {
 	constexpr int max_impacts   = 16;
 	constexpr int max_drips     = 32;
 	constexpr int max_openings  = 32;
+	constexpr int max_sun_windows = 20;
 	constexpr int max_breaths   = 24;
 	constexpr int max_carpets   = 2;
 	constexpr int max_dragons   = 4;
@@ -157,7 +163,7 @@ namespace {
 		float crt3[4];        // brightness, softness, triad width, corners.
 		float crt4[4];        // and the game's picture in the window (0-1).
 		float depth_cue[4];   // Depth cues: relief, haze, radius, haze range (post.frag).
-		float depth_cue2[4];  // The land's mean height in view (post.frag).
+		float depth_cue2[4];  // Mean height, parallax, shadow light count, signed horizon glow.
 		// Block 1.
 		float lights[max_lights * 3][4];
 		// Block 2.
@@ -170,6 +176,10 @@ namespace {
 		// Block 3.
 		float prints[max_prints][4];
 		float openings[max_openings * 2][4];
+		float showers[4][4];
+		float rain_grid[4], rain_front[4], rain_ground[4];
+		float window_info[4];
+		float sun_windows[max_sun_windows * 5][4];
 	};
 
 	constexpr size_t block_starts[5]
@@ -243,6 +253,17 @@ namespace {
 		y                    = h > 0.01f ? dir[1] / h * dist : dist;
 	}
 
+	// Use elevation for both sides of the horizon. Keep east and west
+	// distinct, blending through noon even on a short winter day.
+	float morning_weight(float hour) {
+		return 1.0f - smoothstep(11.5f, 14.5f, hour);
+	}
+
+	float clear_sky(const Light_frame& f) {
+		return (1.0f - smoothstep(0.10f, 0.96f, f.overcast)) * (1.0f - 0.85f * std::clamp(f.fog, 0.0f, 1.0f))
+			   * (1.0f - 0.8f * std::clamp(f.rain, 0.0f, 1.0f));
+	}
+
 	void compute_sky(const Light_frame& f, Frame_uniforms& u) {
 		const Rgb       sky_day = {0.20f, 0.235f, 0.31f};    // (Dimmer than the sun by far: deep shadows.)
 		const Rgb       sky_ngt = {0.070f, 0.085f, 0.16f};
@@ -266,6 +287,20 @@ namespace {
 		Rgb sky    = mix(scale(sky_ngt, night_sky), sky_day, daylight);
 		sky        = {sky.r + 0.08f * warm * daylight, sky.g + 0.03f * warm * daylight, sky.b};
 		Rgb bounce = mix(bnc_ngt, bnc_day, daylight);
+		// The sky is still lit when the sun is just below the horizon.
+		// Bring in the cool fill before the moon hands off to the sun,
+		// with a shorter interval of peach or copper light from below.
+		const float morning = morning_weight(f.hour);
+		const float clear   = clear_sky(f);
+		const float twilight = (1.0f - keys.night) * (1.0f - smoothstep(1.0f, 13.0f, keys.elevation));
+		const float horizon = smoothstep(-5.5f, 3.0f, keys.elevation) * (1.0f - smoothstep(9.0f, 27.0f, keys.elevation));
+		const float afterglow = twilight * (0.32f + 0.68f * clear);
+		const Rgb fill = mix({0.168f, 0.092f, 0.164f}, {0.12f, 0.114f, 0.186f}, morning);
+		sky = mix(sky, {0.174f, 0.208f, 0.342f}, clear * horizon * daylight * 0.76f);
+		sky = {sky.r + fill.r * afterglow, sky.g + fill.g * afterglow, sky.b + fill.b * afterglow};
+		const float low = (0.62f * twilight + 0.38f * horizon) * clear;
+		bounce = {bounce.r + 0.088f * low, bounce.g + (0.029f + 0.014f * morning) * low, bounce.b + 0.017f * low};
+
 		Rgb haze   = {0, 0, 0};
 		float haze_amount = 0;
 
@@ -318,7 +353,7 @@ namespace {
 		u.day_info[0] = lum(sky) + day_key;
 		u.day_info[1] = day_key;
 		u.day_info[2] = 0.76f + (dir[2] - 0.76f) * smoothstep(0.0f, 0.3f, daylight);
-		u.day_info[3] = 0;
+		u.day_info[3] = std::clamp((f.sun_peak - 30.0f) / 34.0f, 0.0f, 1.0f);
 
 		// The moons on the water: where (sky_on_water), how big (of the view's
 		// height; Trammel the larger), which side is lit (towards the sun:
@@ -374,6 +409,9 @@ namespace {
 		set4(u.sky, sky, std::clamp(f.fade, 0.0f, 1.0f));
 		set4(u.bounce, bounce, 0);
 		set4(u.haze, haze, haze_amount);
+		// Positive in the east, negative in the west. Unlike sun_dir
+		// this keeps pointing at the sun once the moons are up.
+		u.depth_cue2[3] = f.dungeon ? 0.0f : (2.0f * morning - 1.0f) * clear * horizon * (1.0f - flash);
 	}
 }    // namespace
 
@@ -469,14 +507,24 @@ void Light_frame::moon_light(int moon, float rgb[3]) const {
  */
 Light_frame::Key_lights Light_frame::key_lights() const {
 	constexpr Rgb noon   = {1.00f, 0.95f, 0.86f};
-	constexpr Rgb sunset = {1.00f, 0.48f, 0.20f};
 	Key_lights    k;
 	k.daylight       = sun_direction(k.dir, k.elevation);
-	const float warm = 1.0f - smoothstep(4.0f, 30.0f, k.elevation);
-	k.night          = 1.0f - smoothstep(0.0f, 0.06f, k.daylight);
+	// Let moonlight recede as the sky brightens through twilight.
+	// At -0.5 degrees the sun's direct beam is still zero, so the
+	// change of shadow direction takes place with both lights dark.
+	k.night          = 1.0f - smoothstep(-9.0f, -0.5f, k.elevation);
 	k.sun            = k.night <= 0;
 	if (k.sun) {
-		const Rgb c = scale(mix(noon, sunset, warm), 2.6f * k.daylight * smoothstep(0.06f, 0.25f, k.daylight));
+		// The lowest rays are rose at dawn, copper at sunset. Pass
+		// through gold before reaching neutral daylight. Clouds soften
+		// the colour as well as the intensity of the sun.
+		const float morning = morning_weight(hour);
+		const Rgb edge = mix({1.0f, 0.285f, 0.115f}, {1.0f, 0.455f, 0.31f}, morning);
+		const Rgb gold = mix({1.0f, 0.54f, 0.205f}, {1.0f, 0.655f, 0.37f}, morning);
+		const Rgb low = mix(edge, gold, smoothstep(0.0f, 12.0f, k.elevation));
+		const float warm = 1.0f - smoothstep(11.0f, 30.0f, k.elevation);
+		const Rgb sunlight = mix(noon, low, warm * (0.42f + 0.58f * clear_sky(*this)));
+		const Rgb c = scale(sunlight, 2.6f * k.daylight * smoothstep(0.06f, 0.31f, k.daylight));
 		k.rgb[0]    = c.r;
 		k.rgb[1]    = c.g;
 		k.rgb[2]    = c.b;
@@ -847,13 +895,14 @@ namespace {
 }    // namespace
 
 bool Light_renderer::init() {
-	occlusion_shader = make_shader(device, SHADER(occlusion), 5);
-	ao_shader        = make_shader(device, SHADER(ao), 5);
-	blur_shader      = make_shader(device, SHADER(blur), 4);
+	occlusion_shader = make_shader(device, SHADER(occlusion), 6);
+	ao_shader        = make_shader(device, SHADER(ao), 6);
+	blur_shader      = make_shader(device, SHADER(blur), 5);
 	lighting_shader  = make_shader(device, SHADER(lighting), 16);
 	glow_shader      = make_shader(device, SHADER(glow), 7);
 	bloom_shader     = make_shader(device, SHADER(bloom), 2);
-	post_shader      = make_shader(device, SHADER(post), 6);
+	depth_shader     = make_shader(device, SHADER(depth), 2);
+	post_shader      = make_shader(device, SHADER(post), 7);
 	crt_shader       = make_shader(device, SHADER(crt), 1);
 	water_shader     = make_shader(device, SHADER(water), 13);
 	ocean_shader     = make_shader(device, SHADER(ocean), 1);
@@ -863,11 +912,12 @@ bool Light_renderer::init() {
 	sea_foam_shader  = make_shader(device, SHADER(sea_foam), 8);
 	shore_shader     = make_shader(device, SHADER(shore), 2);
 	mask_shader      = make_shader(device, SHADER(mask), 4);
+	tree_shader      = make_shader(device, SHADER(tree), 5);
 	air_shader       = make_shader(device, SHADER(air), 11);
 	sampler          = make_sampler(device, SDL_GPU_FILTER_NEAREST);
 	linear_sampler   = make_sampler(device, SDL_GPU_FILTER_LINEAR);
-	if (!occlusion_shader || !ao_shader || !blur_shader || !lighting_shader || !glow_shader || !bloom_shader || !post_shader
-		|| !crt_shader || !water_shader || !shore_shader || !mask_shader || !air_shader || !sea_flow_shader || !sea_level_shader
+	if (!occlusion_shader || !ao_shader || !blur_shader || !lighting_shader || !glow_shader || !bloom_shader || !depth_shader || !post_shader
+		|| !crt_shader || !water_shader || !shore_shader || !mask_shader || !tree_shader || !air_shader || !sea_flow_shader || !sea_level_shader
 		|| !sea_foam_shader || !ocean_shader || !wake_shader || !sampler || !linear_sampler) {
 		return false;
 	}
@@ -887,8 +937,8 @@ Light_renderer::~Light_renderer() {
 		}
 	}
 	for (SDL_GPUShader* shader :
-		 {occlusion_shader, ao_shader, blur_shader, lighting_shader, glow_shader, bloom_shader, post_shader, crt_shader,
-		  water_shader, shore_shader, mask_shader, air_shader, sea_flow_shader, sea_level_shader, sea_foam_shader, ocean_shader,
+		 {occlusion_shader, ao_shader, blur_shader, lighting_shader, glow_shader, bloom_shader, depth_shader, post_shader, crt_shader,
+		  water_shader, shore_shader, mask_shader, tree_shader, air_shader, sea_flow_shader, sea_level_shader, sea_foam_shader, ocean_shader,
 		  wake_shader}) {
 		if (shader) {
 			SDL_ReleaseGPUShader(device, shader);
@@ -899,7 +949,7 @@ Light_renderer::~Light_renderer() {
 void Light_renderer::free_textures() {
 	for (Pass* pass :
 		 {&occlusion[0], &occlusion[1], &occlusion[2], &occlusion[3], &blur[0], &blur[1], &blur[2], &blur[3], &ao, &ao_blur,
-		  &glow, &mask, &shore, &bloom[0], &bloom[1], &bloom[2], &bloom[3], &sea_flow, &sea_level, &sea_foam, &sea_copy, &ocean, &wake}) {
+		  &depth, &glow, &mask, &shore, &bloom[0], &bloom[1], &bloom[2], &bloom[3], &sea_flow, &sea_level, &sea_foam, &sea_copy, &ocean, &wake}) {
 		if (pass->state) {
 			SDL_DestroyGPURenderState(pass->state);
 		}
@@ -931,6 +981,46 @@ void Light_renderer::free_textures() {
 		SDL_ReleaseGPUTransferBuffer(device, transfer);
 		transfer = nullptr;
 	}
+	if (over_state) {
+		SDL_DestroyGPURenderState(over_state);
+		over_state = nullptr;
+	}
+	if (halo_state) {
+		SDL_DestroyGPURenderState(halo_state);
+		halo_state = nullptr;
+	}
+	if (scene_over) {
+		SDL_DestroyTexture(scene_over);
+		scene_over = nullptr;
+	}
+	if (scene_raw) {
+		SDL_DestroyTexture(scene_raw);
+		scene_raw = nullptr;
+	}
+	for (int i = 0; i < 3; i++) {
+		if (tree_state[i]) {
+			SDL_DestroyGPURenderState(tree_state[i]);
+			tree_state[i] = nullptr;
+		}
+		if (scene[i]) {
+			SDL_DestroyTexture(scene[i]);
+			scene[i] = nullptr;
+		}
+		if (sheet_tex[i]) {
+			SDL_ReleaseGPUTexture(device, sheet_tex[i]);
+			sheet_tex[i] = nullptr;
+		}
+	}
+	if (front_tex) {
+		SDL_ReleaseGPUTexture(device, front_tex);
+		front_tex = nullptr;
+	}
+	if (tree_transfer) {
+		SDL_ReleaseGPUTransferBuffer(device, tree_transfer);
+		tree_transfer      = nullptr;
+		tree_transfer_size = 0;
+	}
+	sheet_stale = true;
 	width = height = out_width = out_height = 0;
 	sea_ready                               = false;
 }
@@ -998,13 +1088,13 @@ bool Light_renderer::resize(int w, int h) {
 	ceiling_tex = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, w, h);
 	glass_tex   = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8_UNORM, w, h);
 	// (The roof map, and under it the lie of the land: frame.glsl.)
-	roof_tex    = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Light_frame::roof_map_w, 2 * Light_frame::roof_map_h);
+	roof_tex    = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Light_frame::roof_map_w, 3 * Light_frame::roof_map_h);
 	print_tex   = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8_UNORM, Light_frame::print_map_size, Light_frame::print_map_size);
 	river_tex   = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Light_frame::river_map_size, Light_frame::river_map_size);
 	SDL_GPUTransferBufferCreateInfo tinfo{};
 	tinfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
 	tinfo.size  = Uint32(3 * align16(size_t(w) * h) + 3 * align16(size_t(w) * h * 4) + 256 * 2 * 4
-						 + 2 * Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h
+						 + 3 * Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h
 						 + Light_frame::print_map_size * Light_frame::print_map_size
 						 + 4 * Light_frame::river_map_size * Light_frame::river_map_size);
 	transfer    = SDL_CreateGPUTransferBuffer(device, &tinfo);
@@ -1025,9 +1115,10 @@ bool Light_renderer::resize(int w, int h) {
 	bloom[1].target     = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, half_w, half_h);
 	bloom[2].target     = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, quarter_w, quarter_h);
 	bloom[3].target     = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, quarter_w, quarter_h);
+	depth.target        = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, w, h);
 	shore.target        = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, w, h);
 	mask.target         = make_target(renderer, SDL_PIXELFORMAT_ABGR8888, w, h);
-	ok = ok && glow.target && shore.target && mask.target && bloom[0].target && bloom[1].target && bloom[2].target && bloom[3].target;
+	ok = ok && depth.target && glow.target && shore.target && mask.target && bloom[0].target && bloom[1].target && bloom[2].target && bloom[3].target;
 	for (Pass* pass : {&sea_flow, &sea_level, &sea_foam, &sea_copy, &ocean, &wake}) {
 		pass->target = make_target(renderer, SDL_PIXELFORMAT_RGBA64_FLOAT, w, h);
 		ok           = ok && pass->target;
@@ -1041,50 +1132,97 @@ bool Light_renderer::resize(int w, int h) {
 	SDL_SetTextureScaleMode(placeholder, SDL_SCALEMODE_NEAREST);
 	SDL_SetTextureBlendMode(placeholder, SDL_BLENDMODE_NONE);
 
+	// The trees' sheet, what's in front of them, and the scene they're
+	// drawn into: what every pass below reads instead of the planes
+	// themselves.
+	sheet_tex[0] = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8_UNORM, Light_frame::Tree_sheet::width, Light_frame::Tree_sheet::height);
+	sheet_tex[1] = make_texture(
+			device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Light_frame::Tree_sheet::width, Light_frame::Tree_sheet::height);
+	sheet_tex[2] = make_texture(
+			device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Light_frame::Tree_sheet::width, Light_frame::Tree_sheet::height);
+	front_tex    = make_texture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, w, h);
+	sheet_stale  = true;
+	ok           = ok && sheet_tex[0] && sheet_tex[1] && sheet_tex[2] && front_tex;
+	SDL_GPUTexture* const planes[3] = {index_tex, surface_tex, normal_tex};
+	for (int i = 0; i < 3 && ok; i++) {
+		scene[i]      = make_target(renderer, SDL_PIXELFORMAT_ABGR8888, w, h);
+		tree_state[i] = make_state(
+				renderer, tree_shader, {{planes[i], sampler}, {sheet_tex[i], sampler}, {sheet_tex[1], sampler}, {front_tex, sampler}});
+		ok            = ok && scene[i] && tree_state[i];
+	}
+	if (ok) {
+		scene_raw  = make_target(renderer, SDL_PIXELFORMAT_ABGR8888, w, h);
+		scene_over = make_target(renderer, SDL_PIXELFORMAT_ABGR8888, w, h);
+		halo_state = scene_raw && scene_over ? make_state(
+													   renderer, tree_shader,
+													   {{gpu_texture_of(scene_raw), sampler},
+														{gpu_texture_of(scene_over), sampler},
+														{sheet_tex[1], sampler},
+														{front_tex, sampler}})
+											 : nullptr;
+		over_state = make_state(
+				renderer, tree_shader, {{index_tex, sampler}, {sheet_tex[0], sampler}, {sheet_tex[1], sampler}, {front_tex, sampler}});
+		ok         = scene_raw && scene_over && halo_state && over_state;
+	}
+	if (!ok) {
+		std::cerr << "Lighting: couldn't create the trees' textures: " << SDL_GetError() << std::endl;
+		free_textures();
+		return false;
+	}
+	SDL_GPUTexture* const scene_index   = gpu_texture_of(scene[0]);
+	SDL_GPUTexture* const scene_surface = gpu_texture_of(scene[1]);
+	SDL_GPUTexture* const scene_normal  = gpu_texture_of(scene[2]);
+
 	for (int i = 0; i < shadow_passes; i++) {
 		occlusion[i].state = make_state(
 				renderer, occlusion_shader,
-				{{surface_tex, sampler}, {normal_tex, sampler}, {ceiling_tex, sampler}, {roof_tex, sampler}});
+				{{scene_surface, sampler}, {scene_normal, sampler}, {ceiling_tex, sampler}, {roof_tex, sampler}, {scene_index, sampler}});
 		blur[i].state      = make_state(
                 renderer, blur_shader,
-                {{gpu_texture_of(occlusion[i].target), sampler}, {surface_tex, sampler}, {normal_tex, sampler}});
+                {{gpu_texture_of(occlusion[i].target), sampler},
+				 {scene_surface, sampler},
+				 {scene_normal, sampler},
+				 {scene_index, sampler}});
 		ok = ok && occlusion[i].state && blur[i].state;
 	}
 	// Ambient occlusion over a few tiles, blurred the same way.
 	ao.state = make_state(
-			renderer, ao_shader, {{surface_tex, sampler}, {normal_tex, sampler}, {ceiling_tex, sampler}, {roof_tex, sampler}});
+			renderer, ao_shader,
+			{{scene_surface, sampler}, {scene_normal, sampler}, {ceiling_tex, sampler}, {roof_tex, sampler}, {scene_index, sampler}});
 	ao_blur.state = make_state(
-			renderer, blur_shader, {{gpu_texture_of(ao.target), sampler}, {surface_tex, sampler}, {normal_tex, sampler}});
+			renderer, blur_shader,
+			{{gpu_texture_of(ao.target), sampler}, {scene_surface, sampler}, {scene_normal, sampler}, {scene_index, sampler}});
 	ok = ok && ao.state && ao_blur.state;
 	glow.state = make_state(
 			renderer, glow_shader,
-			{{index_tex, sampler},
-			 {surface_tex, sampler},
-			 {normal_tex, sampler},
+			{{scene_index, sampler},
+			 {scene_surface, sampler},
+			 {scene_normal, sampler},
 			 {palette_tex, sampler},
 			 {effects_tex, sampler},
 			 {gpu_texture_of(mask.target), sampler}});
 	mask.state = make_state(
-			renderer, mask_shader, {{surface_tex, sampler}, {index_tex, sampler}, {palette_tex, sampler}});
+			renderer, mask_shader, {{scene_surface, sampler}, {scene_index, sampler}, {palette_tex, sampler}});
 	shore.state = make_state(renderer, shore_shader, {{gpu_texture_of(mask.target), sampler}});
-	ok          = ok && mask.state && shore.state;
+	depth.state = make_state(renderer, depth_shader, {{roof_tex, linear_sampler}});
+	ok          = ok && mask.state && shore.state && depth.state;
 	sea_flow.state = make_state(
 			renderer, sea_flow_shader,
 			{{gpu_texture_of(sea_level.target), sampler},
-			 {surface_tex, sampler},
+			 {scene_surface, sampler},
 			 {gpu_texture_of(mask.target), sampler},
 			 {gpu_texture_of(shore.target), sampler}});
 	sea_level.state = make_state(
 			renderer, sea_level_shader,
 			{{gpu_texture_of(sea_flow.target), sampler},
-			 {surface_tex, sampler},
+			 {scene_surface, sampler},
 			 {gpu_texture_of(mask.target), sampler},
 			 {gpu_texture_of(shore.target), sampler}});
 	sea_foam.state  = make_state(
             renderer, sea_foam_shader,
             {{gpu_texture_of(sea_copy.target), sampler},
 			 {gpu_texture_of(sea_level.target), sampler},
-			 {surface_tex, sampler},
+			 {scene_surface, sampler},
 			 {gpu_texture_of(mask.target), sampler},
 			 {gpu_texture_of(shore.target), sampler},
 			 {gpu_texture_of(ocean.target), sampler},
@@ -1093,7 +1231,7 @@ bool Light_renderer::resize(int w, int h) {
 			renderer, sea_foam_shader,
 			{{gpu_texture_of(sea_foam.target), sampler},
 			 {gpu_texture_of(sea_level.target), sampler},
-			 {surface_tex, sampler},
+			 {scene_surface, sampler},
 			 {gpu_texture_of(mask.target), sampler},
 			 {gpu_texture_of(shore.target), sampler},
 			 {gpu_texture_of(ocean.target), sampler},
@@ -1110,9 +1248,9 @@ bool Light_renderer::resize(int w, int h) {
 	}
 	lighting_state = make_state(
 			renderer, lighting_shader,
-			{{index_tex, sampler},
-			 {surface_tex, sampler},
-			 {normal_tex, sampler},
+			{{scene_index, sampler},
+			 {scene_surface, sampler},
+			 {scene_normal, sampler},
 			 {palette_tex, sampler},
 			 {gpu_texture_of(blur[0].target), sampler},
 			 {gpu_texture_of(blur[1].target), sampler},
@@ -1138,6 +1276,8 @@ bool Light_renderer::resize(int w, int h) {
  *  The lit image is drawn at screen size before post.frag finishes it.
  */
 bool Light_renderer::resize_output(int w, int h) {
+	SDL_GPUTexture* const scene_index   = gpu_texture_of(scene[0]);
+	SDL_GPUTexture* const scene_surface = gpu_texture_of(scene[1]);
 	if (w == out_width && h == out_height && post_state) {
 		return true;
 	}
@@ -1165,8 +1305,8 @@ bool Light_renderer::resize_output(int w, int h) {
 	if (lit && wet) {
 		water_state = make_state(
 				renderer, water_shader,
-				{{surface_tex, sampler},
-				 {index_tex, sampler},
+				{{scene_surface, sampler},
+				 {scene_index, sampler},
 				 {palette_tex, sampler},
 				 {gpu_texture_of(shore.target), linear_sampler},
 				 {gpu_texture_of(mask.target), sampler},
@@ -1179,14 +1319,14 @@ bool Light_renderer::resize_output(int w, int h) {
 				 {gpu_texture_of(wake.target), linear_sampler}});
 		air_state = make_state(
 				renderer, air_shader,
-				{{surface_tex, sampler},
+				{{scene_surface, sampler},
 				 {effects_tex, sampler},
 				 {palette_tex, sampler},
 				 {gpu_texture_of(blur[0].target), sampler},
 				 {gpu_texture_of(blur[1].target), sampler},
 				 {gpu_texture_of(blur[2].target), sampler},
 				 {gpu_texture_of(blur[3].target), sampler},
-				 {index_tex, sampler},
+				 {scene_index, sampler},
 				 {gpu_texture_of(mask.target), sampler},
 				 {roof_tex, sampler}});
 		post_state = make_post_state();
@@ -1206,13 +1346,15 @@ bool Light_renderer::resize_output(int w, int h) {
 }
 
 SDL_GPURenderState* Light_renderer::make_post_state() {
+	SDL_GPUTexture* const scene_surface = gpu_texture_of(scene[1]);
 	return make_state(
 			renderer, post_shader,
 			{{gpu_texture_of(bloom[1].target), linear_sampler},
 			 {gpu_texture_of(bloom[3].target), linear_sampler},
-			 {surface_tex, sampler},
+			 {scene_surface, sampler},
 			 {lut_tex, lut_nearest ? sampler : linear_sampler},
-			 {roof_tex, sampler}});
+			 {roof_tex, linear_sampler},
+			 {gpu_texture_of(depth.target), linear_sampler}});
 }
 
 /*
@@ -1310,7 +1452,8 @@ bool Light_renderer::load_lut(const std::string& name) {
 bool Light_renderer::upload(
 		const SDL_Surface* surface, const uint32* surface_plane, const uint32* normal_plane, const uint32* ceiling_plane,
 		const unsigned char* effects, const unsigned char* glass, const unsigned char* albedo, const unsigned char* live,
-		const unsigned char* roofs, const unsigned char* heights, bool raised, const uint16* leaves, const unsigned char* prints,
+		const unsigned char* roofs, const unsigned char* heights, const unsigned char* desert, bool raised, const uint16* leaves, const Light_frame::Woodland* woodland,
+		const unsigned char* prints,
 		const unsigned char* rivers) {
 	const size_t index_size = align16(size_t(width) * height);
 	const size_t plane_size = align16(size_t(width) * height * 4);
@@ -1364,6 +1507,7 @@ bool Light_renderer::upload(
 	if (heights) {
 		for (int i = 0; i < Light_frame::roof_map_w * Light_frame::roof_map_h; i++) {
 			hdst[i * Light_frame::roof_map_bytes] = heights[i];
+			hdst[i * Light_frame::roof_map_bytes + 1] = desert ? desert[i] : 0;
 		}
 		hdst[1] = raised ? 255 : 0;    // (Green, in the first: the land drawn raised.)
 	}
@@ -1373,7 +1517,15 @@ bool Light_renderer::upload(
 			hdst[i * Light_frame::roof_map_bytes + 3] = uint8(leaves[i] >> 8);
 		}
 	}
-	uint8*       mdst       = hdst + Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h;
+	constexpr size_t map_size = Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h;
+	static_assert(sizeof(Light_frame::Woodland) == Light_frame::roof_map_bytes);
+	uint8* wdst = hdst + map_size;
+	if (woodland) {
+		std::memcpy(wdst, woodland, map_size);
+	} else {
+		std::memset(wdst, 0, map_size);
+	}
+	uint8*       mdst       = wdst + map_size;
 	const size_t print_size = size_t(Light_frame::print_map_size) * Light_frame::print_map_size;
 	if (prints) {
 		std::memcpy(mdst, prints, print_size);
@@ -1427,12 +1579,12 @@ bool Light_renderer::upload(
 	SDL_UploadToGPUTexture(pass, &src, &region, true);
 	src.offset         = Uint32(3 * index_size + 3 * plane_size + 256 * 2 * 4);
 	src.pixels_per_row = Light_frame::roof_map_w;
-	src.rows_per_layer = 2 * Light_frame::roof_map_h;
+	src.rows_per_layer = 3 * Light_frame::roof_map_h;
 	region.w           = Light_frame::roof_map_w;
-	region.h           = 2 * Light_frame::roof_map_h;
+	region.h           = 3 * Light_frame::roof_map_h;
 	region.texture     = roof_tex;
 	SDL_UploadToGPUTexture(pass, &src, &region, true);
-	src.offset += Uint32(2 * Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h);
+	src.offset += Uint32(3 * Light_frame::roof_map_bytes * Light_frame::roof_map_w * Light_frame::roof_map_h);
 	src.pixels_per_row = Light_frame::print_map_size;
 	src.rows_per_layer = Light_frame::print_map_size;
 	region.w           = Light_frame::print_map_size;
@@ -1464,10 +1616,385 @@ void Light_renderer::run_pass(Pass& pass) {
 	SDL_RenderTexture(renderer, placeholder, nullptr, nullptr);
 }
 
+/*
+ *  The trees drawn apart from the picture (treelayer.h): send what's new
+ *  on their sheet, and the plane that says which of them each pixel of the
+ *  picture is in front of.
+ */
+
+bool Light_renderer::upload_trees(const SDL_Surface* surface, const uint32* tree_front, const Light_frame& frame) {
+	const Light_frame::Tree_sheet& sheet = frame.tree_sheet;
+	trees_drawn                          = false;
+	if (!tree_front || !sheet.index || !sheet.surface || !sheet.normal) {
+		sheet.fresh.clear();
+		sheet_stale = true;    // (When there are trees again, all of them.)
+		return true;
+	}
+	// What to send of the sheet: after it was made anew, every tree's part.
+	std::vector<std::array<int, 4>> parts;
+	if (sheet_stale) {
+		for (const Light_frame::Tree_sprite& t : sheet.sprites) {
+			parts.push_back({t.ax, t.ay, t.w, t.h});
+		}
+	} else {
+		parts = sheet.fresh;
+	}
+	sheet.fresh.clear();
+	sheet_stale        = false;
+	const size_t front = align16(size_t(width) * height * 4);
+	size_t       need  = front;
+	for (const auto& r : parts) {
+		need += align16(size_t(r[2]) * r[3]) + 2 * align16(size_t(r[2]) * r[3] * 4);
+	}
+	if (need > tree_transfer_size) {
+		if (tree_transfer) {
+			SDL_ReleaseGPUTransferBuffer(device, tree_transfer);
+		}
+		SDL_GPUTransferBufferCreateInfo tinfo{};
+		tinfo.usage        = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+		tinfo.size         = Uint32(need + need / 2);
+		tree_transfer      = SDL_CreateGPUTransferBuffer(device, &tinfo);
+		tree_transfer_size = tree_transfer ? tinfo.size : 0;
+	}
+	if (!tree_transfer) {
+		return false;
+	}
+	auto* dst = static_cast<uint8*>(SDL_MapGPUTransferBuffer(device, tree_transfer, true));
+	if (!dst) {
+		return false;
+	}
+	for (int y = 0; y < height; y++) {
+		std::memcpy(dst + size_t(y) * width * 4, tree_front + size_t(y) * surface->pitch, size_t(width) * 4);
+	}
+	size_t          at = front;
+	constexpr int   sw = Light_frame::Tree_sheet::width;
+	for (const auto& r : parts) {
+		const size_t n = size_t(r[2]) * r[3];
+		for (int y = 0; y < r[3]; y++) {
+			const size_t from = size_t(r[1] + y) * sw + r[0];
+			std::memcpy(dst + at + size_t(y) * r[2], sheet.index + from, r[2]);
+			std::memcpy(dst + at + align16(n) + size_t(y) * r[2] * 4, sheet.surface + from, size_t(r[2]) * 4);
+			std::memcpy(dst + at + align16(n) + align16(n * 4) + size_t(y) * r[2] * 4, sheet.normal + from, size_t(r[2]) * 4);
+		}
+		at += align16(n) + 2 * align16(n * 4);
+	}
+	SDL_UnmapGPUTransferBuffer(device, tree_transfer);
+
+	SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+	if (!cmd) {
+		return false;
+	}
+	SDL_GPUCopyPass*           pass = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTextureTransferInfo src{};
+	SDL_GPUTextureRegion       region{};
+	src.transfer_buffer = tree_transfer;
+	src.pixels_per_row  = width;
+	src.rows_per_layer  = height;
+	region.w            = width;
+	region.h            = height;
+	region.d            = 1;
+	region.texture      = front_tex;
+	SDL_UploadToGPUTexture(pass, &src, &region, true);
+	at = front;
+	for (const auto& r : parts) {
+		const size_t n     = size_t(r[2]) * r[3];
+		src.pixels_per_row = r[2];
+		src.rows_per_layer = r[3];
+		region.x           = r[0];
+		region.y           = r[1];
+		region.w           = r[2];
+		region.h           = r[3];
+		src.offset         = Uint32(at);
+		region.texture     = sheet_tex[0];
+		SDL_UploadToGPUTexture(pass, &src, &region, false);
+		src.offset     = Uint32(at + align16(n));
+		region.texture = sheet_tex[1];
+		SDL_UploadToGPUTexture(pass, &src, &region, false);
+		src.offset     = Uint32(at + align16(n) + align16(n * 4));
+		region.texture = sheet_tex[2];
+		SDL_UploadToGPUTexture(pass, &src, &region, false);
+		at += align16(n) + 2 * align16(n * 4);
+	}
+	SDL_EndGPUCopyPass(pass);
+	trees_drawn = SDL_SubmitGPUCommandBuffer(cmd);
+	return trees_drawn;
+}
+
+namespace {
+	// (As frame.glsl's, so the trees lean when the gusts that toss their
+	// leaves come over them.)
+	float fract_of(float v) {
+		return v - std::floor(v);
+	}
+
+	float hash12(float x, float y) {
+		float p3x = fract_of(x * 0.1031f);
+		float p3y = fract_of(y * 0.1031f);
+		float p3z = fract_of(x * 0.1031f);
+		const float d = p3x * (p3y + 33.33f) + p3y * (p3z + 33.33f) + p3z * (p3x + 33.33f);
+		p3x += d;
+		p3y += d;
+		p3z += d;
+		return fract_of((p3x + p3y) * p3z);
+	}
+
+	float noise2(float x, float y) {
+		const float ix = std::floor(x);
+		const float iy = std::floor(y);
+		float       fx = x - ix;
+		float       fy = y - iy;
+		fx             = fx * fx * (3.0f - 2.0f * fx);
+		fy             = fy * fy * (3.0f - 2.0f * fy);
+		const float a  = hash12(ix, iy);
+		const float b  = hash12(ix + 1, iy);
+		const float c  = hash12(ix, iy + 1);
+		const float d  = hash12(ix + 1, iy + 1);
+		return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+	}
+
+	float fbm2(float x, float y) {
+		float sum = 0;
+		float amp = 0.5f;
+		for (int i = 0; i < 4; i++) {
+			sum += amp * noise2(x, y);
+			x *= 2.03f;
+			y *= 2.03f;
+			amp *= 0.5f;
+		}
+		return sum;
+	}
+
+	float smooth_step(float a, float b, float v) {
+		const float t = std::clamp((v - a) / (b - a), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	}
+}    // namespace
+
+/*
+ *  Make the scene the shaders read: each plane of the picture, with the
+ *  trees drawn into it from their sheet (tree.frag), every one a mesh bent
+ *  by the wind.
+ *
+ *  A tree bends in its trunk, from the foot up, and its crown rides on
+ *  that, whole: it leans with the wind, further as a gust comes over it,
+ *  and rocks slowly back and forth about that (big trees: some eight
+ *  seconds there and back).  Across the screen, each row of it whole.  The wind
+ *  is frame.glsl's, so the trees lean as the gusts that toss their leaves
+ *  pass (lighting.frag) and with the grass.
+ *
+ *  The planes are the game's own pixels, so here a tree moves by whole
+ *  pixels of the art; lighting.frag draws it the part of a pixel further
+ *  that's left (tree.frag), so it moves smoothly.
+ */
+
+void Light_renderer::compose_scene(const Light_frame& frame, int origin_x, int origin_y, float time, float gale, float gale_drift) {
+	tree_verts.clear();
+	tree_indices.clear();
+	const Light_frame::Tree_sheet& sheet = frame.tree_sheet;
+	sheet.bent.clear();
+	if (trees_drawn && !sheet.sprites.empty()) {
+		// (wind() and wind_travel() of frame.glsl.)
+		const float breeze = 2.0f + 1.2f * std::sin(time * 0.07f) + 0.6f * std::sin(time * 0.23f + 1.3f);
+		const float blow   = std::max(frame.tree_wind, gale);
+		const float travel = 2.0f * time - 1.2f / 0.07f * std::cos(time * 0.07f) - 0.6f / 0.23f * std::cos(time * 0.23f + 1.3f)
+							 + 4.0f * gale_drift;
+		const float wdx    = 0.95f / std::hypot(0.95f, 0.3f);
+		const float wdy    = -0.3f / std::hypot(0.95f, 0.3f);
+		const float still  = frame.classic() ? 0.0f : sheet.sway;
+		const float limit  = float(Light_frame::Tree_sheet::reach) - 0.5f;    // (Less the mesh's slack.)
+		std::ofstream dump;
+		if (!sheet.dump_mesh.empty()) {
+			dump.open(sheet.dump_mesh);
+			sheet.dump_mesh.clear();
+		}
+		constexpr int cell = 6;
+		for (const Light_frame::Tree_sprite& t : sheet.sprites) {
+			// Where it stands in the world (as lighting.frag's Pw).
+			const float px     = float(t.x) + t.foot_x + t.z + frame.world_x;
+			const float py     = float(t.y) + t.foot_y + t.z + frame.world_y;
+			// (The gusts come on gently: a big tree is slow to answer.)
+			const float gust   = smooth_step(0.25f, 0.75f, fbm2(px * 0.02f - wdx * travel * 0.06f, py * 0.02f - wdy * travel * 0.06f));
+			const float own    = hash12(std::floor(px), std::floor(py));    // (Each tree a little different.)
+			const float along  = px * wdx + py * wdy;
+			// How hard it blows: the breeze as it rises and falls, and what
+			// the weather adds, rain, a storm or a gale (Light_frame's
+			// tree_wind).  In a breeze a tree's top goes two or three texels
+			// and back; in a storm it's bent well over and thrown about.
+			const float wind   = 3.6f * std::clamp(breeze / 3.2f, 0.3f, 1.2f) + 4.2f * blow;
+			const float rock   = std::sin(time * 0.75f * (0.9f + 0.2f * own) - along * 0.03f + own * 2.0f);
+			const float slow   = std::sin(time * 0.31f + own * 6.283f);
+			// (Buffeted, in hard weather: quicker, on top of the slow sway.)
+			const float buffet = blow * std::sin(time * 1.9f * (0.9f + 0.2f * own) - along * 0.05f + own * 9.0f);
+			const float size   = std::clamp(t.height / 36.0f, 0.35f, 1.15f);    // (Tall ones sway further.)
+			// (A dead tree, bare of leaves and needles, gives the wind
+			// little to push on: it hardly moves.)
+			// In a breeze it rocks to and fro about upright; the harder it
+			// blows the more it's held over, downwind, and shakes there: a
+			// tree that swung as far back into a storm as with it looked
+			// like a metronome.
+			const float lean   = still * t.limber * size * wind
+								 * (0.5f + 0.5f * blow + 0.6f * gust + (0.8f - 0.3f * blow) * rock + 0.3f * slow + 0.35f * buffet);
+			const float across = still * t.limber * size * wind * 0.3f * std::sin(time * 0.52f + own * 12.0f);
+			// As far as it can go (the limit) it comes up to gently, not
+			// against a stop.
+			// Push low branches away from a passing walker. Measure to a
+			// short trailing segment so the leaves settle behind the feet.
+			float push = 0;
+			if (still > 0 && frame.on(Light_frame::Fx_footsteps)) {
+				const float reach = std::clamp(0.53f * t.w, 11.5f, 15.0f);
+				for (const Walker& w : frame.walkers) {
+					if ((w.ground != Walker::Dry && w.ground != Walker::Dusty) || std::abs(w.z - t.z) > 5) {
+						continue;
+					}
+					const float dx = t.x + t.foot_x + t.z - w.x;
+					const float dy = t.y + t.foot_y + t.z - w.y;
+					const float speed2 = w.vx * w.vx + w.vy * w.vy;
+					if (speed2 < 0.1f || std::abs(dx) > reach + w.radius + 12 || std::abs(dy) > reach + w.radius + 12) {
+						continue;
+					}
+					const float ago = std::clamp(-(dx * w.vx + dy * w.vy) / speed2, 0.0f, 0.18f);
+					const float side = dx + ago * w.vx;
+					const float dist = std::hypot(side, dy + ago * w.vy);
+					const float touch = 1 - smooth_step(w.radius + 2.0f, reach + w.radius, dist);
+					push += touch * smooth_step(0.0f, 49.0f, speed2) * std::clamp(side * 0.28f + w.vx * 0.09f, -1.0f, 1.0f);
+				}
+			}
+			// The crown of a tall tree stays in the wind. Its low
+			// branches give slightly, while a shrub bends as a whole.
+			const float brush = 3.8f * still * t.limber * std::clamp(push, -1.0f, 1.0f);
+			const float tall = smooth_step(14.0f, 26.0f, t.height);
+			const float want = wdx * lean - wdy * across + brush * (1 - tall);
+			const float top    = want / std::sqrt(1.0f + (want / limit) * (want / limit));
+			// (A texel wider than the tree to each side: where its edge
+			// laps over the texel next to it, tree.frag.  The sheet's
+			// clear that far round each tree.)
+			const int   nx     = (t.w + 2 + cell - 1) / cell;
+			const int   ny     = (t.h + cell - 1) / cell;
+			const int   first  = int(tree_verts.size());
+			if (dump) {    // (Each tree: where, its cells, then every corner: at rest x y, moved by.)
+				dump << "tree " << t.x << " " << t.y << " " << t.w << " " << t.h << " " << nx << " " << ny << " " << t.foot_x << " "
+					 << t.foot_y << " " << t.height << " " << t.limber << "\n";
+			}
+			// (For what flies up out of it, or comes down into it.)
+			sheet.bent.push_back(std::clamp(sheet.held ? sheet.hold : top, -limit, limit));
+			// (Its bit goes in the vertices' colour, for tree.frag.  Added
+			// to the sheet's coordinate as a big number it left the part
+			// of a texel too coarse, a 64th with the last bits, and what
+			// the card made of it between the vertices coarser still: a
+			// crown close to half a texel off found the texel to this
+			// side for some of its pixels and the one to that side for
+			// others.  A grove of forty trees shimmered at every step;
+			// a few cypresses, with the first bits, didn't.)
+			// (In blue, its place in the order they're drawn in: a tree
+			// next to one in front of it keeps to its own texels there.)
+			const SDL_FColor code{float(t.bit + 1) / 64.0f, 0.0f, float(std::min(int(sheet.bent.size()), 255)) / 255.0f, 1.0f};
+			for (int j = 0; j <= ny; j++) {
+				for (int i = 0; i <= nx; i++) {
+					const float u = float(std::min(i * cell - 1, t.w + 1));
+					const float v = float(std::min(j * cell, t.h));
+					// How high up the tree this is: by its rows on the
+					// screen, so a row leans whole.  (By its height in the
+					// world, up the screen and to the left (gbuffer.h),
+					// the texels of one row leant by different amounts:
+					// where that came to a whole texel's difference a
+					// texel of the art was left out or drawn twice, all
+					// along a slanting line, and those lines moved up and
+					// down through the lower leaves as the tree swayed,
+					// their shadows with them.  Thick with trees, the
+					// wood crawled.)
+					const float k  = std::clamp((t.foot_y + t.low - v) / t.top, 0.0f, 1.0f);
+					// It bends from the foot up through the trunk and the
+					// lower crown, most in the middle of that, and the top
+					// of the crown moves whole.  (All of the bend in the few
+					// rows above the foot, as it was, is a kink there once
+					// the top goes more than a texel or two.)
+					// A fir, or a bushy tree, has leaves down to the ground,
+					// in front of its foot as well: bent from the foot up
+					// like the others, its lowest boughs stood still and
+					// all above them slid to and fro, a tree snapped off
+					// above the ground.  It leans from its lowest boughs,
+					// further and further up to its tip, like a rod.
+					const float trunk = smooth_step(0.02f, 0.8f, k);
+					const float b     = trunk + (std::pow(k, 1.6f) - trunk) * t.skirt;
+					// (Across the screen only: up and down it, rows would
+					// be left out or drawn twice the same way.)
+					const float branch = smooth_step(0.0f, 5.0f, k * t.top) * (1 - smooth_step(6.0f, 16.0f, k * t.top));
+					float dx = b * top + branch * brush * tall * t.skirt * 0.66f;
+					if (sheet.held) {
+						dx = b * sheet.hold;
+					}
+					dx = std::clamp(dx, -limit, limit);
+					if (dump) {
+						dump << float(t.x) + u << " " << float(t.y) + v << " " << dx << "\n";
+					}
+					// Moved by whole texels here; the part of a texel left
+					// over goes with the sheet's coordinates, for
+					// lighting.frag to draw it by (tree.frag).  Which
+					// texel is decided here, once, and not for each pixel
+					// as it falls: half a texel off, the pixels of one
+					// tree chose differently, row by row, and a ripple
+					// ran through it.
+					const float rx = std::floor(dx + 0.5f);
+					SDL_Vertex  vert{};
+					vert.position.x  = float(t.x + origin_x) + u + rx;
+					vert.position.y  = float(t.y + origin_y) + v;
+					vert.color       = code;
+					vert.tex_coord.x = float(t.ax) + u - std::clamp(dx - rx, -0.49f, 0.49f);
+					vert.tex_coord.y = float(t.ay) + v;
+					tree_verts.push_back(vert);
+				}
+			}
+			for (int j = 0; j < ny; j++) {
+				for (int i = 0; i < nx; i++) {
+					const int a = first + j * (nx + 1) + i;
+					const int c = a + nx + 1;
+					tree_indices.insert(tree_indices.end(), {a, a + 1, c, a + 1, c + 1, c});
+				}
+			}
+		}
+	}
+	auto&       u    = *reinterpret_cast<Frame_uniforms*>(uniforms.data());
+	const float pass = u.pass[0];
+	for (int i = 0; i < 3; i++) {
+		u.pass[0] = float(i);    // (Which plane: tree.frag.)
+		set_uniforms(tree_state[i]);
+		// (The pixels' plane goes through a second step, below.)
+		SDL_SetRenderTarget(renderer, i == 0 && !tree_indices.empty() ? scene_raw : scene[i]);
+		SDL_SetGPURenderState(renderer, tree_state[i]);
+		SDL_RenderTexture(renderer, placeholder, nullptr, nullptr);
+		if (!tree_indices.empty()) {
+			SDL_RenderGeometry(
+					renderer, placeholder, tree_verts.data(), int(tree_verts.size()), tree_indices.data(), int(tree_indices.size()));
+		}
+	}
+	if (!tree_indices.empty()) {
+		// Where the trees lap over the texels beside their own, and that
+		// put into the pixels' plane (tree.frag).
+		u.pass[0] = 4.0f;
+		set_uniforms(over_state);
+		SDL_SetRenderTarget(renderer, scene_over);
+		SDL_SetGPURenderState(renderer, nullptr);
+		SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+		SDL_RenderClear(renderer);
+		SDL_SetGPURenderState(renderer, over_state);
+		SDL_RenderGeometry(
+				renderer, placeholder, tree_verts.data(), int(tree_verts.size()), tree_indices.data(), int(tree_indices.size()));
+		u.pass[0] = 3.0f;
+		set_uniforms(halo_state);
+		SDL_SetRenderTarget(renderer, scene[0]);
+		SDL_SetGPURenderState(renderer, halo_state);
+		SDL_RenderTexture(renderer, placeholder, nullptr, nullptr);
+	}
+	u.pass[0] = pass;
+	u.pass[2] = tree_indices.empty() ? 0.0f : 1.0f;    // (Trees sway: the rays look for them, trace.glsl.)
+	SDL_SetGPURenderState(renderer, nullptr);
+}
+
 bool Light_renderer::prepare(
 		const SDL_Surface* surface, const uint32* surface_plane, const uint32* normal_plane, const uint32* ceiling_plane,
-		const unsigned char* effects, const unsigned char* glass, const unsigned char* albedo, const unsigned char* live,
-		const Light_frame& frame, int origin_x, int origin_y, const SDL_FRect& view) {
+		const unsigned char* effects, const unsigned char* glass, const uint32* tree_front, const unsigned char* albedo,
+		const unsigned char* live, const Light_frame& frame, int origin_x, int origin_y, const SDL_FRect& view) {
 	if (frame.lut != lut_loaded) {
 		load_lut(frame.lut);
 	}
@@ -1478,14 +2005,18 @@ bool Light_renderer::prepare(
 						   : nullptr,
 				   frame.terrain_map.size() == size_t(Light_frame::roof_map_w * Light_frame::roof_map_h) ? frame.terrain_map.data()
 																										  : nullptr,
+				   frame.desert_map.size() == size_t(Light_frame::roof_map_w * Light_frame::roof_map_h) ? frame.desert_map.data()
+																										 : nullptr,
 				   frame.terrain_raised,
 				   frame.leaf_map.size() == size_t(Light_frame::roof_map_w * Light_frame::roof_map_h) ? frame.leaf_map.data()
 																									   : nullptr,
+				   frame.woodland.size() == size_t(Light_frame::roof_map_w * Light_frame::roof_map_h) ? frame.woodland.data() : nullptr,
 				   frame.print_map.size() == size_t(Light_frame::print_map_size) * Light_frame::print_map_size
 						   ? frame.print_map.data()
 						   : nullptr,
 				   frame.river_map.size() == size_t(4 * Light_frame::river_map_size * Light_frame::river_map_size)
-						   ? frame.river_map.data() : nullptr)) {
+						   ? frame.river_map.data() : nullptr)
+		|| !upload_trees(surface, tree_front, frame)) {
 		return false;
 	}
 	auto& u          = *reinterpret_cast<Frame_uniforms*>(uniforms.data());
@@ -1493,6 +2024,9 @@ bool Light_renderer::prepare(
 	u.tex_size[0]    = float(width);
 	u.tex_size[1]    = float(height);
 	u.tex_size[2]    = float(SDL_GetTicks() - start_ticks) / 1000.0f;
+	if (frame.tree_sheet.clock >= 0.0f) {
+		u.tex_size[2] = frame.tree_sheet.clock;
+	}
 	u.tex_size[3]    = frame.classic() ? 1.0f : float(frame.view);
 	u.pass[1]        = contact_strength;
 	u.view_rect[0]   = view.x;
@@ -1525,6 +2059,9 @@ bool Light_renderer::prepare(
 	const int  hl    = hills ? frame.terrain_level : 0;
 	u.depth_cue[0]   = frame.classic() ? 0.0f : frame.depth_tuned ? frame.depth_relief : Light_frame::depth_relief_for(hl);
 	u.depth_cue[1]   = frame.classic() ? 0.0f : frame.depth_tuned ? frame.depth_haze : Light_frame::depth_haze_for(hl);
+	if (frame.dungeon) {
+		u.depth_cue[0] = u.depth_cue[1] = 0.0f;
+	}
 	u.depth_cue[2] = frame.depth_radius;
 	u.depth_cue[3] = std::max(frame.depth_range, 1.0f);
 	{
@@ -1546,7 +2083,19 @@ bool Light_renderer::prepare(
 		}
 		last             = now;
 		u.depth_cue2[0]  = mean_z;
+		u.depth_cue2[1]  = frame.classic() || frame.terrain_map.empty() ? 0.0f : frame.parallax;
 	}
+	const auto& showers = frame.showers;
+	std::memcpy(u.showers, showers.grid, sizeof(u.showers));
+	u.rain_grid[0]   = showers.x;
+	u.rain_grid[1]   = showers.y;
+	u.rain_grid[2]   = showers.spacing;
+	u.rain_grid[3]   = showers.peak;
+	u.rain_front[0]  = showers.front_x;
+	u.rain_front[1]  = showers.front_y;
+	u.rain_front[2]  = showers.age;
+	u.rain_front[3]  = showers.amount;
+	u.rain_ground[0] = frame.ground_held ? 1.0f : showers.initial_wetness;
 	u.weather[0]     = frame.rain;
 	u.weather[1]     = frame.snow;
 	// (The ground outside stays wet or snowy while the party is underground;
@@ -1554,7 +2103,20 @@ bool Light_renderer::prepare(
 	u.weather[2]     = frame.dungeon ? 0.0f : frame.wetness;
 	u.weather[3]     = frame.dungeon ? 0.0f : frame.snow_cover;
 	u.sky_extra[0]   = frame.clouds;
-	u.sky_extra[1]   = frame.hd_water ? 1.0f : 0.0f;
+	// The G-buffer already includes the scroll margin, floes and the
+	// ground under swaying trees. Check it without a GPU readback. Begin
+	// warming up the sea while the first water is still off screen.
+	bool has_water = frame.sea_debug != 0 || !frame.sea_dump.empty();
+	if (frame.hd_water && !frame.classic()) {
+		for (int y = 0; y < height && !has_water; ++y) {
+			const auto* row = surface_plane + size_t(y) * surface->pitch;
+			has_water = std::any_of(row, row + width, [](uint32 p) {
+				const auto mat = (p >> 24) & 15;
+				return !(p & (Gbuf::Unlit << 16)) && (mat == Gbuf::Water || mat == Gbuf::Swamp);
+			});
+		}
+	}
+	u.sky_extra[1]   = frame.hd_water && has_water ? 1.0f : 0.0f;
 	u.river_info[0] = float(frame.river_tx);
 	u.river_info[1] = float(frame.river_ty);
 	u.river_info[2] = float(Light_frame::river_map_size * 2);
@@ -1563,7 +2125,7 @@ bool Light_renderer::prepare(
 	u.winter[1]     = frame.gale_drift;
 	u.winter[2]     = frame.dungeon ? 0.0f : frame.ice;
 	u.winter[3]     = frame.dungeon ? 0.0f : frame.overcast;
-	const bool sea_on = frame.sea_sim && frame.hd_water && !frame.dungeon && !frame.classic();
+	const bool sea_on = frame.sea_sim && has_water && frame.hd_water && !frame.dungeon && !frame.classic();
 	u.sea_info[0]   = sea_on ? 1.0f : 0.0f;
 	u.sea_info[1]   = frame.sea_swell;
 	u.sea_info[2]   = float(frame.sea_debug);
@@ -1630,6 +2192,9 @@ bool Light_renderer::prepare(
 		own[2] = l.z_min;
 		own[3] = l.z_max;
 		count++;
+		if (l.shadow) {
+			u.depth_cue2[2] = float(count);
+		}
 	}
 	light_seeds = std::move(seeds);
 	u.bounce[3] = float(count);
@@ -1666,13 +2231,18 @@ bool Light_renderer::prepare(
 	}
 	u.breath_info[0] = float(n);
 	n                = 0;
-	// The thin streams last: enchanted things and moongates first.
-	for (int pass = 0; pass < 2; pass++) {
+	// Visible gates, spells and actor enchantments first. A roomful of
+	// trinkets or reagents shouldn't crowd them out of the uniform.
+	for (int pass = 0; pass < 3 && n < max_motes; pass++) {
 		for (const Magic_motes& m : frame.motes) {
 			if (n == max_motes) {
 				break;
 			}
-			if (m.thin != (pass == 1)) {
+			const int priority = m.style == Magic_motes::Reagent ? 2 : m.style == Magic_motes::Item ? 1 : 0;
+			const float x = m.x + float(origin_x) - m.z - view.x;
+			const float y = m.y + float(origin_y) - m.z - view.y;
+			const float reach = 1.5f * m.spread + 40.0f;
+			if (priority != pass || x < -reach || x > view.w + reach || y < -reach || y > view.h + reach) {
 				continue;
 			}
 			float* a = u.motes[2 * n];
@@ -1684,7 +2254,7 @@ bool Light_renderer::prepare(
 			c[0]     = m.r;
 			c[1]     = m.g;
 			c[2]     = m.b;
-			c[3]     = m.portal ? 1.0f : m.thin ? 2.0f : 0.0f;
+			c[3]     = float(m.style);
 			n++;
 		}
 	}
@@ -1808,7 +2378,27 @@ bool Light_renderer::prepare(
 		n++;
 	}
 	u.extra[2] = float(n);
-	n           = 0;
+	n = 0;
+	for (const Sun_window& win : frame.sun_windows) {
+		if (n == max_sun_windows) {
+			break;
+		}
+		auto* pane = &u.sun_windows[5 * n];
+		pane[0][0] = win.x + float(origin_x);
+		pane[0][1] = win.y + float(origin_y);
+		pane[0][2] = win.sill;
+		pane[0][3] = win.half_width;
+		pane[1][0] = win.out_x;
+		pane[1][1] = win.out_y;
+		pane[1][2] = win.height;
+		pane[1][3] = win.strength;
+		for (int i = 0; i < 3; ++i) {
+			std::copy_n(win.glass[i], 3, pane[2 + i]);
+		}
+		n++;
+	}
+	u.window_info[0] = float(n);
+	n = 0;
 	for (const Walker& w : frame.walkers) {
 		if (n == max_walkers) {
 			break;
@@ -1885,20 +2475,23 @@ bool Light_renderer::prepare(
 	u.env2[1] += 1000.0f * float(n);    // (Leaf count in the low part.)
 	u.env2[2] = frame.world_x - float(origin_x);
 	u.env2[3] = frame.world_y - float(origin_y);
+	SDL_Texture* prev_target = SDL_GetRenderTarget(renderer);
+	// The scene every pass reads: the picture, with its trees swaying.
+	compose_scene(frame, origin_x, origin_y, u.tex_size[2], u.winter[0], u.winter[1]);
 	if (frame.classic()) {    // No shadows or glow needed.
+		SDL_SetRenderTarget(renderer, prev_target);
 		set_uniforms(lighting_state);
 		return true;
 	}
 
-	SDL_Texture* prev_target = SDL_GetRenderTarget(renderer);
 	// Shadows: pass 0 does the sun, contact shadows and lights 0-1; each pass
 	// after it four more lights (2-5, 6-9, 10-13), as far as there are lights.
 	// Each is then blurred.  (A pass not run is never read: the shaders only
 	// look up the lights there are.)
-	const int light_count = int(u.bounce[3] + 0.5f);
+	const int shadow_count = int(u.depth_cue2[2] + 0.5f);
 	for (int i = 0; i < shadow_passes; i++) {
 		const int first = i == 0 ? 0 : 2 + 4 * (i - 1);
-		if (first >= light_count && i > 0) {
+		if (first >= shadow_count && i > 0) {
 			break;
 		}
 		u.pass[0] = float(first);
@@ -1927,7 +2520,8 @@ bool Light_renderer::prepare(
 		u.pass[3] = steps[i][1];
 		run_pass(bloom[i]);
 	}
-	u.pass[2] = u.pass[3] = 0;
+	u.pass[2] = tree_indices.empty() ? 0.0f : 1.0f;    // (As compose_scene() left it.)
+	u.pass[3] = 0;
 	SDL_SetGPURenderState(renderer, nullptr);
 	SDL_SetRenderTarget(renderer, prev_target);
 	set_uniforms(lighting_state);
@@ -1952,6 +2546,9 @@ void Light_renderer::step_sea(const Light_frame& frame, int origin_x, int origin
 		wake_clear = !wakes_now;
 	}
 	if (u.sea_info[0] < 0.5f) {
+		if (sea_ready && std::getenv("EXULT_SEA_LOG")) {
+			std::cout << "[sea] paused at " << frame.world_x << " " << frame.world_y << std::endl;
+		}
 		sea_ready = false;
 		return;
 	}
@@ -2062,6 +2659,10 @@ bool Light_renderer::draw(const SDL_FRect* dst) {
 	set_uniforms(air_state);
 	SDL_SetGPURenderState(renderer, skip & 2 ? nullptr : air_state);
 	SDL_RenderTexture(renderer, wet, nullptr, nullptr);
+	// Use the same switch as post.frag so it never samples stale cues.
+	if (!(skip & 4) && (u.depth_cue[0] != 0.0f || u.depth_cue[1] > 0.0f)) {
+		run_pass(depth);
+	}
 	SDL_SetRenderTarget(renderer, window);
 
 	set_uniforms(post_state);

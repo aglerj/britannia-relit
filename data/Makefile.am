@@ -244,6 +244,7 @@ ESTUDIO_NEW_FILES = \
 
 flexdir = $(datadir)/exult
 lutsdir = $(datadir)/exult/luts
+framedir = $(datadir)/exult/frame
 relit_soundsdir = $(datadir)/exult/relit_sounds
 relit_ambientdir = $(datadir)/exult/relit_sounds/ambient
 estudionewdir = $(datadir)/exult/estudio/new
@@ -271,6 +272,14 @@ endif
 flex_DATA =  \
 		$(EXULT_FLX) $(EXULT_BG_FLX) $(EXULT_SI_FLX) $(EXULT_FONTS_ORIGINAL_VGA) $(EXULT_FONTS_SERIF_VGA) $(EXULT_SHORTCUTBAR_VGA) midisfx.flx relitsfx.flx hd_lights.txt respawn.txt \
 		LiberationSans-Regular.ttf LiberationSans-Bold.ttf LiberationSerif-Regular.ttf Liberation-LICENSE.txt
+
+# Framed full screen: the titles round the picture (imagewin/screenframe.h),
+# made by scripts/make_frame_titles.py.
+frame_DATA = \
+	frame/ultima7.png \
+	frame/relit.png \
+	frame/blackgate.png \
+	frame/serpentisle.png
 
 # Looks: colour look-up tables over the finished image (imagewin/colorlut.h).
 luts_DATA = \
@@ -311,8 +320,7 @@ relit_ambient_DATA = \
 	relit_sounds/ambient/swamp.ogg
 
 # Britannia Relit's own sounds: footsteps, the time-lapse, the carpet, a
-# ship under way, tactical combat (relit_sounds.h), made by the voice
-# project's tools/make_relit.py.
+# ship under way, tactical combat and thunder (relit_sounds.h).
 relit_sounds_DATA = \
 	relit_sounds/LICENSE.txt \
 	relit_sounds/bedroll_0.ogg \
@@ -374,6 +382,11 @@ relit_sounds_DATA = \
 	relit_sounds/step_wood_3.ogg \
 	relit_sounds/step_wood_4.ogg \
 	relit_sounds/step_wood_5.ogg \
+	relit_sounds/thunder_0.ogg \
+	relit_sounds/thunder_1.ogg \
+	relit_sounds/thunder_2.ogg \
+	relit_sounds/thunder_3.ogg \
+	relit_sounds/thunder_4.ogg \
 	relit_sounds/timelapse_0.ogg \
 	relit_sounds/timelapse_1.ogg
 
@@ -388,7 +401,7 @@ CLEANFILES = exult.flx exult_bg.flx exult_si.flx bg/bg_paperdol.vga bg/bg_mr_fac
 EXTRA_DIST = flx.in $(EXULT_FLX_OBJECTS) $(EXULT_BG_FLX_OBJECTS) \
 	$(EXULT_SI_FLX_OBJECTS) $(ESTUDIO_NEW_FILES) midisfx.flx relitsfx.flx \
 	$(EXULT_BG_INTROSFX_MT32_OBJECTS) $(EXULT_BG_INTROSFX_SB_OBJECTS) \
-	exultmsg.txt bginclude.uc marketpl.mid myusecode.uc hd_lights.txt respawn.txt $(luts_DATA) $(relit_sounds_DATA) $(relit_ambient_DATA) \
+	exultmsg.txt bginclude.uc marketpl.mid myusecode.uc hd_lights.txt respawn.txt $(luts_DATA) $(frame_DATA) $(relit_sounds_DATA) $(relit_ambient_DATA) \
 	LiberationSans-Regular.ttf LiberationSans-Bold.ttf LiberationSerif-Regular.ttf Liberation-LICENSE.txt \
 	$(EXULT_BG_PAPERDOL_VGA_OBJECTS) $(EXULT_BG_MR_FACES_VGA_OBJECTS) \
 	$(EXULT_FONTS_ORIGINAL_VGA_OBJECTS) $(EXULT_FONTS_SERIF_VGA_OBJECTS) \

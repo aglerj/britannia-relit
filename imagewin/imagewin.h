@@ -420,6 +420,11 @@ protected:
 	// Lighting G-buffer for ibuf: one uint32 per byte of draw_surface.
 	std::vector<uint32> gbuffer_store;
 	ptrdiff_t           gbuffer_origin = 0;    // Offset of screen (0, 0) in draw_surface.
+	// For the trees the lighting draws by themselves (treelayer.h): which of
+	// them each pixel is in front of, then which have been met in painting
+	// (ibuf8.h); laid out as gbuffer_store.  Recorded while tree_tracking.
+	std::vector<uint32> tree_store;
+	bool                tree_tracking = false;
 	// Effects layer: explosions and spells are painted here instead of into
 	// ibuf, with the same layout, so the lighting can blend them in softly.
 	// 255 = nothing.
@@ -639,6 +644,19 @@ public:
 	Image_buffer8* get_ceiling_buffer();
 	// The glass layer (see glass_store), or null when there's no lighting.
 	Image_buffer8* get_glass_buffer();
+
+	// Record, as things are painted, which of the swaying trees each pixel
+	// is in front of (see tree_store); false if it can't (no lighting).
+	bool set_tree_tracking(bool on);
+
+	bool get_tree_tracking() const {
+		return tree_tracking;
+	}
+
+	// The two planes at screen pixel (0, 0), how many pixels a row of them
+	// is, and the screen pixels they cover (x0, y0 to x1, y1, the last not
+	// included).  Null when there are none.
+	uint32* get_tree_planes(uint32*& seen, int& pitch, int& x0, int& y0, int& x1, int& y1);
 
 	// Palettes for the lighting: the day palette and the one shown now
 	// (256 RGB triples each), or null if this window doesn't have them.
@@ -1042,6 +1060,12 @@ public:
 	}
 
 	bool screenshot(SDL_IOStream* dst, bool paletted);
+
+	// Called with each finished frame just before it's presented (not for
+	// screenshot()): the screen recorder reads the frame there, then draws
+	// its own notices, which so stay out of shots and videos.  border: the
+	// window pixels round the edge a screenshot leaves out.
+	static void (*present_hook)(SDL_Renderer* renderer, int border);
 
 	// The whole 8-bit image, guard band and all (for checking what's painted
 	// off the screen).

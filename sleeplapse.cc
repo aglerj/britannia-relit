@@ -69,12 +69,30 @@ int Seconds_per_camp() {
  */
 
 constexpr int   bedroll_shape  = 1011;    // Unrolled (the bedroll is 583).
-constexpr int   bedroll_frame  = 17;
-constexpr int   campfire_shape = 825;     // Frame 0 is burnt out.
 constexpr int   camp_walk_ms   = 2500;    // Who hasn't walked to their place by then is put there.
 constexpr float douse_at       = 0.9f;    // Through the lapse when the fire goes out.
 constexpr int   body_long      = 4;       // Tiles a sleeper's art covers, lying.
 constexpr int   body_wide      = 2;
+
+// The unrolled bedroll's frame.
+int Bedroll_frame() {
+	return GAME_SI ? 21 : 17;
+}
+
+// The campfire, and its frame burning.  The Black Gate's has a burnt-out
+// frame too (0): it's laid so, and left so.  Serpent Isle's only burns: it's
+// there from when they've lain down until it would have burnt out.
+int Campfire_shape() {
+	return GAME_SI ? 796 : 825;
+}
+
+int Campfire_lit() {
+	return GAME_SI ? 3 : 1;
+}
+
+bool Campfire_burns_out() {
+	return !GAME_SI;
+}
 
 struct Camper {
 	Game_object_weak npc;
@@ -85,6 +103,7 @@ struct Camper {
 
 class Camp {
 	Game_object_weak    fire;
+	Tile_coord          fire_at{-1, -1, -1};    // Its place (kept free until it's lit).
 	std::vector<Camper> campers;
 	unsigned long       pitched = 0;
 	bool                lit     = false;
@@ -110,15 +129,17 @@ public:
 		strike();
 		Game_window* gwin = Game_window::get_instance();
 		Actor*       av   = gwin->get_main_actor();
-		if (!av || bed->get_shapenum() != bedroll_shape || bed->get_framenum() != bedroll_frame) {
+		if (!av || bed->get_shapenum() != bedroll_shape || bed->get_framenum() != Bedroll_frame()) {
 			return;
 		}
 		Relit_sounds::play("bedroll", 130);
 		const TileRect    bfoot = bed->get_footprint();
 		const int         lift  = bed->get_lift();
-		const Shape_info& finfo = ShapeID::get_info(campfire_shape);
-		const int         fw    = finfo.get_3d_xtiles(1);
-		const int         fh    = finfo.get_3d_ytiles(1);
+		const int         campfire_shape = Campfire_shape();
+		const int         lit_frame      = Campfire_lit();
+		const Shape_info& finfo          = ShapeID::get_info(campfire_shape);
+		const int         fw             = finfo.get_3d_xtiles(lit_frame);
+		const int         fh             = finfo.get_3d_ytiles(lit_frame);
 		// The fire: at the bedroll's foot (south, towards the viewer) if
 		// there's room, else at a side, a tile clear of it.
 		static const int sides[][2] = {
@@ -137,7 +158,7 @@ public:
 			frect = TileRect(
 					side[0] > 0 ? bfoot.x + bfoot.w + 1 : side[0] < 0 ? bfoot.x - 1 - fw : bfoot.x + (bfoot.w - fw) / 2,
 					side[1] > 0 ? bfoot.y + bfoot.h + 1 : side[1] < 0 ? bfoot.y - 1 - fh : bfoot.y + (bfoot.h - fh) / 2, fw, fh);
-			if (Free(frect, campfire_shape, 1, lift, fat)) {
+			if (Free(frect, campfire_shape, lit_frame, lift, fat)) {
 				break;
 			}
 			fat.tx = -1;
@@ -147,10 +168,13 @@ public:
 		}
 		// Laid unlit (as burnt out, which doesn't burn): lit once they've
 		// walked past it and lain down.
-		const Game_object_shared fire_obj = gwin->get_map()->create_ireg_object(campfire_shape, 0);
-		fire_obj->set_flag(Obj_flags::is_temporary);
-		fire_obj->move(fat);
-		fire    = weak_from_obj(fire_obj.get());
+		fire_at = fat;
+		if (Campfire_burns_out()) {
+			const Game_object_shared fire_obj = gwin->get_map()->create_ireg_object(campfire_shape, 0);
+			fire_obj->set_flag(Obj_flags::is_temporary);
+			fire_obj->move(fat);
+			fire = weak_from_obj(fire_obj.get());
+		}
 		pitched = Game::get_ticks();
 		lit     = false;
 
@@ -242,18 +266,36 @@ public:
 			// (So their sleep lasts: the timer wakes those on other schedules.)
 			npc->set_schedule_type(Schedule::sleep);
 		}
-		const Game_object_shared fire_obj = fire.lock();
-		if (!fire_obj) {
-			return;
-		}
-		if (!lit && std::all_of(campers.begin(), campers.end(), [](const Camper& c) {
+		Game_object_shared fire_obj = fire.lock();
+		if (!lit && fire_at.tx >= 0 && std::all_of(campers.begin(), campers.end(), [](const Camper& c) {
 				return c.down;
 			})) {
 			lit = true;
-			fire_obj->change_frame(1);
-		} else if (lit && through >= douse_at && fire_obj->get_framenum() != 0) {
-			fire_obj->change_frame(0);    // Burnt out, smoking.
+			if (!fire_obj && !Campfire_burns_out() && through < douse_at) {
+				fire_obj = Game_window::get_instance()->get_map()->create_ireg_object(Campfire_shape(), Campfire_lit());
+				fire_obj->set_flag(Obj_flags::is_temporary);
+				fire_obj->move(fire_at);
+				fire = weak_from_obj(fire_obj.get());
+			} else if (fire_obj) {
+				fire_obj->change_frame(Campfire_lit());
+			}
+		} else if (lit && through >= douse_at && fire_obj) {
+			if (!Campfire_burns_out()) {
+				douse();
+			} else if (fire_obj->get_framenum() != 0) {
+				fire_obj->change_frame(0);    // Burnt out, smoking.
+			}
 		}
+	}
+
+	// A fire that can't burn out is taken away.
+	void douse() {
+		const Game_object_shared fire_obj = fire.lock();
+		if (fire_obj && !Campfire_burns_out()) {
+			Game_window::get_instance()->add_dirty(fire_obj.get());
+			fire_obj->remove_this();
+		}
+		fire = Game_object_weak();
 	}
 
 	// Up they get (the wake-up has them follow the Avatar again too).
@@ -265,7 +307,8 @@ public:
 			}
 		}
 		campers.clear();
-		fire = Game_object_weak();
+		douse();
+		fire_at = Tile_coord(-1, -1, -1);
 	}
 };
 
@@ -313,7 +356,7 @@ public:
 		done    = 0;
 		elapsed = 0;
 		rate    = 1;
-		const bool camping = b->get_shapenum() == bedroll_shape && b->get_framenum() == bedroll_frame;
+		const bool camping = b->get_shapenum() == bedroll_shape && b->get_framenum() == Bedroll_frame();
 		length = std::max(long(min_ms), long(camping ? Seconds_per_camp() : Seconds_per_night()) * 1000 * minutes / (8 * 60));
 		bed     = weak_from_obj(b);
 		// Hold the wake-up (the bed's script: the fade in, "Arise...") until
@@ -397,7 +440,7 @@ Lapse lapse;
 
 namespace Sleep_lapse {
 void begin_nap() {
-	armed        = GAME_BG && Seconds_per_night() > 0 && !lapse.in_queue();
+	armed        = (GAME_BG || GAME_SI) && Seconds_per_night() > 0 && !lapse.in_queue();
 	fade_skipped = false;
 	pending      = 0;
 }
@@ -456,6 +499,9 @@ bool nap_nearest(int dist) {
 	}
 	Game_object* best = nullptr;
 	for (Game_object* obj : beds) {
+		if (obj->get_owner()) {
+			continue;    // A bedroll in somebody's pack: the one on the ground is meant.
+		}
 		if (!best || av->distance(obj) < av->distance(best)) {
 			best = obj;
 		}

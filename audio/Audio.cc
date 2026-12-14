@@ -357,6 +357,7 @@ bool Audio::have_config_sfx(const std::string& game, std::string* out) {
 
 void Audio::Init_sfx() {
 	sfx_file.reset();
+	relit_sfx = false;
 
 	if (sfxs) {
 		sfxs->flush(mixer.get());
@@ -402,6 +403,7 @@ void Audio::Init_sfx() {
 		}
 	}
 	cout << "Opening digital SFX's file: \"" << flex << "\"" << endl;
+	relit_sfx = game == BLACK_GATE && flex.substr(flex.find_last_of("/\\") + 1) == SFX_RELIT_BG;
 	sfx_file = std::make_unique<FlexFile>(std::move(flex));
 }
 

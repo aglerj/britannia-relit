@@ -712,15 +712,25 @@ void Game_window::set_moving_barge(Barge_object* b) {
 		if (!b->contains(main_actor)) {
 			b->set_to_gather();
 		}
-		landing_barge = nullptr;    // Boarding cancels any pending landing glide.
+		landing_barge.reset();    // Boarding cancels any pending landing glide.
 	} else if (!b && moving_barge) {
 		moving_barge->done();    // No longer 'barging'.
 		// Smooth scroll: prevent jerkiness on offboarding, especially the flying carpet.
 		scrolltx_lp = scrolltx_l = scrolltx;
 		scrollty_lp = scrollty_l = scrollty;
-		landing_barge            = moving_barge;
+		landing_barge = std::static_pointer_cast<Barge_object>(moving_barge->shared_from_this());
 	}
 	moving_barge = b;
+}
+
+const Barge_object* Game_window::get_flying_carpet() const {
+	// Only the carpet leaves the ground. Usecode releases control before
+	// the descent, while the barge and its passengers are still grouped.
+	if (moving_barge) {
+		return moving_barge->get_lift() > 0 ? moving_barge : nullptr;
+	}
+	const auto landing = landing_barge.lock();
+	return landing && landing->get_lift() > 0 ? landing.get() : nullptr;
 }
 
 /*
@@ -741,6 +751,16 @@ void Game_window::update_hover(Uint32 now) {
 		get_shape_location(moving_barge, x, y);
 		const int w = moving_barge->get_xtiles() * c_tilesize;
 		const int h = moving_barge->get_ytiles() * c_tilesize;
+		// After takeoff or a turn, scrolling once per tile cannot catch up
+		// while flying towards the same edge. Leave room for the riders.
+		// Ignore the bob so hovering alone never moves the view.
+		if (Terrain::get().raised() && moving_barge->contains(main_actor)
+			&& (x - w < 2 * c_tilesize || x > get_width() - 2 * c_tilesize
+				|| y + hover_bob - h < 4 * c_tilesize || y + hover_bob > get_height() - 2 * c_tilesize)) {
+			if (scroll_if_needed(moving_barge->get_center())) {
+				get_shape_location(moving_barge, x, y);
+			}
+		}
 		// (Taking in the people sitting on it, drawn upright.)
 		add_dirty(clip_to_paint(TileRect(x - w - 8, y - h - 6 * c_tilesize, w + 16, h + 7 * c_tilesize)));
 	}
@@ -1046,7 +1066,7 @@ void Game_window::clear_world(bool restoremapedit) {
 	npcs.resize(0);    // NPC's already deleted above.
 	bodies.resize(0);
 	moving_barge       = nullptr;    // Get out of barge mode.
-	landing_barge      = nullptr;
+	landing_barge.reset();
 	special_light      = 0;        // Clear out light spells.
 	ambient_light      = false;    // And ambient lighting.
 	infravision_active = false;
@@ -1198,6 +1218,10 @@ static int Land_under_tile(const Tile_coord& t) {
 	if (!terrain.raised()) {
 		return 0;
 	}
+	// Aboard the carpet the camera follows the flight, even over ridges.
+	if (const auto* b = Game_window::get_instance()->get_flying_carpet(); b && t.tz >= b->get_lift()) {
+		return terrain.under_object(b);
+	}
 	return int(std::lround(terrain.at_px((float(t.tx) + 0.5f) * c_tilesize, (float(t.ty) + 0.5f) * c_tilesize)));
 }
 
@@ -1295,7 +1319,49 @@ int Game_window::screen_tile_y(int y) const {
 	return (Floor_div(get_view_py() + y, c_tilesize) + c_num_tiles) % c_num_tiles;
 }
 
-void Game_window::ground_tile_at(int x, int y, int& tx, int& ty) const {
+// Match parallax_uv in post.frag, including its quantised terrain and
+// iteration count. Using the full precision land here misses small objects.
+void Game_window::world_pixel(int& x, int& y) const {
+	const auto& f = Light_frame::get();
+	constexpr int W = Light_frame::roof_map_w, H = Light_frame::roof_map_h;
+	if (f.parallax <= 0 || f.classic() || f.dungeon || f.terrain_map.size() != size_t(W * H)
+		|| (f.view != 0 && f.view != 11 && f.view != 13) || (f.skip_passes & 4)) {
+		return;
+	}
+	Image_buffer8* ib = win->get_ib8();
+	if (x < 0 || x >= get_width() || y < 0 || y >= get_height()
+		|| (ib->get_gbuffer() && (ib->get_gbuffer()[y * ib->get_line_width() + x] & (Gbuf::Unlit << 16)))) {
+		return;
+	}
+	auto height = [&](float px, float py) {
+		const float u = std::clamp((px + f.world_x) / c_tilesize - f.roof_tx, 0.0f, W - 1.001f);
+		const float v = std::clamp((py + f.world_y) / c_tilesize - f.roof_ty, 0.0f, H - 1.001f);
+		const auto* h = f.terrain_map.data() + int(v) * W + int(u);
+		const float a = h[0] + (u - int(u)) * (h[1] - h[0]);
+		const float b = h[W] + (u - int(u)) * (h[W + 1] - h[W]);
+		return (a + (v - int(v)) * (b - a)) * 0.25f;
+	};
+	const float cx = get_width() * 0.5f, cy = get_height() * 0.5f;
+	float sx = x + 0.5f, sy = y + 0.5f;
+	for (int i = 0; i < 3; ++i) {
+		float h = height(sx, sy);
+		if (f.terrain_raised) {
+			for (int j = 0; j < 3; ++j) {
+				h = height(sx + h, sy + h);
+			}
+		}
+		const float scale = 1.0f / (1.0f + f.parallax * h);
+		sx = cx + (x + 0.5f - cx) * scale;
+		sy = cy + (y + 0.5f - cy) * scale;
+	}
+	x = int(sx);
+	y = int(sy);
+}
+
+void Game_window::ground_tile_at(int x, int y, int& tx, int& ty, int lift_pixels) const {
+	world_pixel(x, y);
+	x += lift_pixels;
+	y += lift_pixels;
 	const float wx   = float(get_view_px() + x);    // (World pixels, if the land were level.)
 	const float wy   = float(get_view_py() + y);
 	float       land = 0;
@@ -1530,22 +1596,20 @@ void Game_window::update_smooth_walk(Uint32 now) {
 		}
 	};
 	mark(false);    // Where they were drawn.
-	frame_ticks = now;
-	for (const Game_object_weak& w : walkers) {    // Their legs, going left or right.
-		const Game_object_shared obj = w.lock();
-		if (Actor* a = obj ? obj->as_actor() : nullptr) {
-			a->update_stride(now);
-			a->sort_where_drawn(now);
-		}
-	}
+	const Uint32 last = frame_ticks;
+	frame_ticks       = now;
 	// The view follows the camera actor: it stays put while the actor moves
 	// about the middle of the screen, and is pushed along with it near the
 	// edges (so it keeps still on screen as the world scrolls).  The view
 	// only moves when the actor does, so a view set elsewhere (a scene) is
 	// left alone.  (On a moving ship it's moved the old way.)
 	Actor* cam = camera_actor ? camera_actor : main_actor;
+	if (cam) {
+		cam->snap_walk_offset(now, last, nullptr, 0);    // (To the pixel it's at: the others go by it.)
+	}
 	if (moving_barge) {
 		follow_epoch = -1;
+		walk_lock    = 0;
 	} else if (cam) {
 		const Tile_coord t = cam->get_tile();
 		int              ox;
@@ -1587,13 +1651,43 @@ void Game_window::update_smooth_walk(Uint32 now) {
                     const int most = std::abs(moved) + 2;
                     return std::clamp(d, -most, most);
 				};
-				scroll_view_pixels(push(sx, cx, hw, mx), push(sy, cy, hh, my));
+				const int pushed_x = push(sx, cx, hw, mx);
+				const int pushed_y = push(sy, cy, hh, my);
+				scroll_view_pixels(pushed_x, pushed_y);
+				// The view goes along with it on an axis from when it's
+				// pushed there till the actor moves and the view doesn't.
+				if (pushed_x != 0) {
+					walk_lock |= 1;
+				} else if (mx != 0) {
+					walk_lock &= ~1;
+				}
+				if (pushed_y != 0) {
+					walk_lock |= 2;
+				} else if (my != 0) {
+					walk_lock &= ~2;
+				}
+			} else if (mx != 0 || my != 0) {
+				walk_lock = 0;    // (A jump.)
 			}
+		} else {
+			walk_lock = 0;    // (The view's been set.)
 		}
 		follow_x     = px;
 		follow_y     = py;
 		follow_epoch = scroll_epoch;
 		terrain_seen = land_changes;
+	} else {
+		walk_lock = 0;
+	}
+	for (const Game_object_weak& w : walkers) {
+		const Game_object_shared obj = w.lock();
+		if (Actor* a = obj ? obj->as_actor() : nullptr) {
+			if (a != cam) {
+				a->snap_walk_offset(now, last, cam, walk_lock);
+			}
+			a->update_stride(now);    // Their legs, going left or right.
+			a->sort_where_drawn(now);
+		}
 	}
 	mark(true);    // Where they're drawn now.
 }
@@ -1687,8 +1781,7 @@ void Game_window::barge_lift_move(Game_object* obj, const Tile_coord& t) {
 void Game_window::show_game_location(
 		int x, int y    // Point on screen.
 ) {
-	x = screen_tile_x(x);
-	y = screen_tile_y(y);
+	ground_tile_at(x, y, x, y);
 	cout << "Game location is (" << x << ", " << y << ")" << endl;
 }
 
@@ -1888,9 +1981,10 @@ void Game_window::get_shape_location(const Game_object* obj, int& x, int& y, int
 		} else if (actor && actor->is_in_party() && lerping_enabled) {
 			// Apply the same lerping offset to party members
 			apply_avpos = true;
-		} else if (landing_barge && lerping_enabled && landing_barge->is_grouped_member(obj)) {
+		} else if (lerping_enabled) {
 			// Keep party and barge in sync during landing.
-			apply_avpos = true;
+			const auto landing = landing_barge.lock();
+			apply_avpos = landing && landing->is_grouped_member(obj);
 		}
 	}
 	if (apply_avpos) {
@@ -2390,7 +2484,7 @@ void Game_window::start_actor_alt(
 		int speed              // Msecs. between frames.
 ) {
 	// Avatar can move, don't sync the barge anymore.
-	landing_barge = nullptr;
+	landing_barge.reset();
 	int  ax;
 	int  ay;
 	bool blocked[8];
@@ -2410,6 +2504,14 @@ void Game_window::start_actor_alt(
 
 	dir = Get_direction_NoWrap(ay - winy, winx - ax);
 
+	// Don't redirect a whole walking segment around a companion who can
+	// step aside. The actual step still has to clear the occupied tile.
+	if (blocked[dir] && smooth_walk && walk_in_formation && !in_combat()) {
+		Game_object* block = main_actor->find_blocking(start.get_neighbor(dir), dir);
+		if (block && Party_manager::can_yield(block->as_actor())) {
+			blocked[dir] = false;
+		}
+	}
 	if (blocked[dir] && !blocked[(dir + 1) % 8]) {
 		dir = (dir + 1) % 8;
 	} else if (blocked[dir] && !blocked[(dir + 7) % 8]) {
@@ -2538,7 +2640,16 @@ void Game_window::start_actor(
 		const int liftpixels = 4 * lift;    // Figure abs. tile.
 		int       tx;
 		int       ty;
-		ground_tile_at(winx + liftpixels, winy + liftpixels, tx, ty);    // (On raised land too.)
+		if (Terrain& terrain = Terrain::get(); terrain.raised() && moving_barge->get_lift() > 0) {
+			// Project steering onto the same plane as the carpet. Inverting
+			// the ground projection would steer towards the hillside below.
+			world_pixel(winx, winy);
+			const int up = liftpixels + terrain.under_object(moving_barge);
+			tx           = screen_tile_x(winx + up);
+			ty           = screen_tile_y(winy + up);
+		} else {
+			ground_tile_at(winx, winy, tx, ty, liftpixels);
+		}
 		const Tile_coord atile = moving_barge->get_center();
 		const Tile_coord btile = moving_barge->get_tile();
 		// Go faster than walking.
@@ -2591,7 +2702,7 @@ void Game_window::start_actor_along_path(
 	const int        liftpixels = 4 * lift;    // Figure abs. tile.
 	int              dtx;
 	int              dty;
-	ground_tile_at(winx + liftpixels, winy + liftpixels, dtx, dty);    // (On raised land too.)
+	ground_tile_at(winx, winy, dtx, dty, liftpixels);    // (On raised land too.)
 	const Tile_coord dest(dtx, dty, lift);
 	if (!main_actor->walk_path_to_tile(dest, speed)) {
 		cout << "Couldn't find path for Avatar." << endl;
@@ -2602,7 +2713,11 @@ void Game_window::start_actor_along_path(
 		if (touch_pathfind) {
 			get_effects()->add_effect(std::make_unique<Sprites_effect>(18, dest, 0, 0, 0, 0));
 		}
-		main_actor->get_followers();
+		if (walk_in_formation && smooth_walk && main_actor->get_action()) {
+			main_actor->get_action()->set_get_party(true);
+		} else {
+			main_actor->get_followers();
+		}
 	}
 }
 
@@ -2633,10 +2748,11 @@ void Game_window::teleport_party(
 		int               newmap,       // New map #, or -1 for same map.
 		bool              no_status_check) {
 	const Tile_coord oldpos = main_actor->get_tile();
+	party_man->reset_trail();
 	main_actor->set_action(nullptr);    // Definitely need this, or you may
 	//   step back to where you came from.
 	moving_barge  = nullptr;    // Calling 'done()' could be risky...
-	landing_barge = nullptr;
+	landing_barge.reset();
 	int       i;
 	const int cnt = party_man->get_count();
 	if (!skip_eggs) {
@@ -2739,6 +2855,11 @@ bool Game_window::activate_item(
 Game_object* Game_window::find_object(
 		int x, int y    // Pos. on screen.
 ) {
+	world_pixel(x, y);
+	return find_world_object(x, y);
+}
+
+Game_object* Game_window::find_world_object(int x, int y) {
 #ifdef DEBUG
 	cout << "Clicked at tile (" << screen_tile_x(x) << ", " << screen_tile_y(y) << ")" << endl;
 #endif
@@ -3041,7 +3162,9 @@ void Game_window::paused_combat_select(
 		// Needs work if lift > 0.
 		const int        lift       = npc->get_lift();
 		const int        liftpixels = 4 * lift;
-		const Tile_coord dest(screen_tile_x(x + liftpixels), screen_tile_y(y + liftpixels), lift);
+		int tx, ty;
+		ground_tile_at(x, y, tx, ty, liftpixels);
+		const Tile_coord dest(tx, ty, lift);
 		// Aim within 1 tile.
 		if (!npc->walk_path_to_tile(dest, std_delay, 0, 1)) {
 			Mouse::mouse()->flash_shape(Mouse::blocked);

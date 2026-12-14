@@ -82,6 +82,7 @@ jobs:
             BritanniaRelit-Windows-x64-Setup.exe
             BritanniaRelit-Windows-x64.zip
           if-no-files-found: error
+          retention-days: 7
 
   linux:
     name: Linux (x86_64)
@@ -158,6 +159,7 @@ jobs:
           name: linux-x86_64
           path: BritanniaRelit-Linux-x86_64.AppImage
           if-no-files-found: error
+          retention-days: 7
 
   macos-intel:
     # Always for a release (a pushed tag or a release tag filled in); otherwise only if asked for.

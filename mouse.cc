@@ -31,6 +31,7 @@
 #		pragma GCC diagnostic ignored "-Wuseless-cast"
 #	endif
 #endif    // __GNUC__
+#include <cstdlib>
 #include <SDL3/SDL.h>
 #ifdef __GNUC__
 #	pragma GCC diagnostic pop
@@ -57,6 +58,11 @@ using std::max;
 bool Mouse::use_touch_input = false;
 
 static inline bool should_hide_frame(int frame) {
+	// (For filming scripted scenes, EXULT_NO_CURSOR: no cursor at all.)
+	static const bool never = std::getenv("EXULT_NO_CURSOR") != nullptr;
+	if (never) {
+		return true;
+	}
 	// on touch input only we hide the cursor
 	if (Mouse::use_touch_input) {
 		return frame == 0 || (frame >= 8 && frame <= 47);
@@ -103,6 +109,7 @@ Mouse::Mouse(Game_window* gw    // Where to draw.
 		  avatar_speed(100 * gwin->get_std_delay() / slow_speed_factor) {
 	float fx, fy;
 	SDL_GetMouseState(&fx, &fy);
+	SDL_RenderCoordinatesFromWindow(SDL_GetRenderer(iwin->get_screen_window()), fx, fy, &fx, &fy);
 	mousex = int(fx);
 	mousey = int(fy);
 	iwin->screen_to_game(mousex, mousey, gwin->get_fastmouse(), mousex, mousey);
@@ -123,6 +130,7 @@ Mouse::Mouse(
 		  avatar_speed(100 * gwin->get_std_delay() / slow_speed_factor) {
 	float fx, fy;
 	SDL_GetMouseState(&fx, &fy);
+	SDL_RenderCoordinatesFromWindow(SDL_GetRenderer(iwin->get_screen_window()), fx, fy, &fx, &fy);
 	mousex = int(fx);
 	mousey = int(fy);
 	iwin->screen_to_game(mousex, mousey, gwin->get_fastmouse(), mousex, mousey);

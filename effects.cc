@@ -41,6 +41,7 @@
 #include "gamerend.h"
 #include "gamewin.h"
 #include "ignore_unused_variable_warning.h"
+#include "relit_sounds.h"
 #include "shapeinf.h"
 #include "ucmachine.h"
 #include "weaponinf.h"
@@ -1568,8 +1569,12 @@ void Lightning_effect::handle_event(
 			delay = (4000 + r % 3000);
 		}
 	} else if ((fromusecode || !gwin->is_in_dungeon()) && !active) {    // Time to flash.
-		// Play thunder.
-		Audio::get_ptr()->play_sound_effect(Audio::game_sfx(62));
+		// Weather takes include the delay from flash to thunder. Keep the
+		// original timing for scripted lightning and other sound packs.
+		Audio* audio = Audio::get_ptr();
+		if (fromusecode || !audio->using_relit_sfx() || !Relit_sounds::play("thunder", gwin->is_main_actor_inside() ? 130 : 230)) {
+			audio->play_sound_effect(Audio::game_sfx(62));
+		}
 		active   = true;
 		flashing = true;
 		gwin->get_pal()->set(PALETTE_LIGHTNING);

@@ -30,6 +30,7 @@
 #include "gamemap.h"
 #include "gamewin.h"
 #include "ignore_unused_variable_warning.h"
+#include "party.h"
 #include "schedule.h"
 
 #include <cstdlib>
@@ -55,6 +56,16 @@ int Actor_pathfinder_client::get_max_cost(int cost_to_goal    // From estimate_c
 }
 
 int Actor_pathfinder_client::check_blocking(const Tile_coord& from, const Tile_coord& to) const {
+	// In a packed party (e.g. just teleported) the Avatar may have no
+	// first step. Prefer an open tile, but allow a companion to yield.
+	Game_window* gwin = Game_window::get_instance();
+	if (!ignores_npcs() && npc == gwin->get_main_actor() && gwin->walk_in_formation && gwin->is_smooth_walk()
+		&& !gwin->in_combat() && from == npc->get_tile()) {
+		Game_object* block = Game_object::find_blocking(to);
+		if (block && Party_manager::can_yield(block->as_actor())) {
+			return 2;
+		}
+	}
 	if (ignores_npcs()) {
 		Game_object* block = Game_object::find_blocking(to);
 		if (!block) {

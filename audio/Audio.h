@@ -102,6 +102,7 @@ private:
 	sint32                                 speech_id = -1;
 	bool                                   audio_enabled;
 	std::unique_ptr<Flex>                  sfx_file;    // Holds .wav sound effects.
+	bool                                   relit_sfx = false;
 	// You never allocate an Audio object directly, you rather access it using
 	// get_ptr()
 	Audio();
@@ -129,6 +130,10 @@ public:
 	}
 
 	void Init_sfx();
+
+	bool using_relit_sfx() const {
+		return relit_sfx;
+	}
 
 	void honest_sample_rates() {
 		truthful_ = true;

@@ -961,11 +961,18 @@ inline void Actor::movef(Map_chunk* old_chunk, Map_chunk* new_chunk, int new_sx,
 			// at a tile per step interval (as the steps come, else its pace),
 			// a bit faster if it's fallen behind.
 			const Uint32 last = gwin->get_frame_ticks();
-			int          ox;
-			int          oy;
-			get_walk_offset(last, ox, oy);
-			walk_dx         = ox + dtx * c_tilesize - dz * 4;
-			walk_dy         = oy + dty * c_tilesize - dz * 4;
+			float        ox;
+			float        oy;
+			get_walk_offset_f(last, ox, oy);
+			sliding         = false;
+			walk_dx         = ox + float(dtx * c_tilesize - dz * 4);
+			walk_dy         = oy + float(dty * c_tilesize - dz * 4);
+			if (drawn_set && drawn_at == last) {    // (Where it was drawn, from its new tile.)
+				drawn_dx += dtx * c_tilesize - dz * 4;
+				drawn_dy += dty * c_tilesize - dz * 4;
+			} else {
+				drawn_set = false;
+			}
 			walk_side       = dty == 0 && dz == 0 && dtx != 0 ? (dtx < 0 ? 1 : -1) : 0;
 			const int pace  = frame_time > 0 ? frame_time : gwin->get_std_delay();
 			const int since = int(now - walk_last);
@@ -1002,7 +1009,8 @@ inline void Actor::movef(Map_chunk* old_chunk, Map_chunk* new_chunk, int new_sx,
 			walk_last       = now;
 			gwin->add_walker(this);
 		} else {
-			walk_dur = 0;    // A jump.
+			walk_dur  = 0;    // A jump.
+			drawn_set = false;
 		}
 	}
 	if (old_chunk) {    // Remove from current chunk.
@@ -1024,7 +1032,51 @@ inline void Actor::movef(Map_chunk* old_chunk, Map_chunk* new_chunk, int new_sx,
 	}
 }
 
-float Actor::walk_lag = 6;
+float Actor::walk_lag  = 6;
+bool  Actor::walk_snap = true;
+
+void Actor::snap_walk_offset(Uint32 now, Uint32 last, const Actor* cam, int lock) {
+	float fx;
+	float fy;
+	get_walk_offset_f(now, fx, fy);
+	int           dx      = int(fx);
+	int           dy      = int(fy);
+	unsigned char holding = 0;
+	if (cam && cam != this && lock != 0 && walk_snap && is_walk_offset(now)) {
+		float cfx;
+		float cfy;
+		int   cdx;
+		int   cdy;
+		cam->get_walk_offset_f(now, cfx, cfy);
+		cam->get_walk_offset(now, cdx, cdy);    // (As it's drawn.)
+		const Tile_coord t = get_tile();
+		const Tile_coord c = cam->get_tile();
+		const int        tx = Tile_coord::delta(c.tx, t.tx) * c_tilesize;
+		const int        ty = Tile_coord::delta(c.ty, t.ty) * c_tilesize;
+		const bool       had = drawn_set && drawn_at == last;
+		// How far from the camera actor, to the nearest pixel; kept as it
+		// was until it's most of a pixel out (their paces are never quite
+		// the same from step to step: it would flicker between two).
+		auto whole = [](float rel, int was, bool keep) {
+			return keep && std::abs(rel - float(was)) < 0.8f ? was : int(std::lround(rel));
+		};
+		if (lock & 1) {
+			held_x = whole(float(tx) + fx - cfx, held_x, had && (held & 1));
+			dx     = held_x + cdx - tx;
+			holding |= 1;
+		}
+		if (lock & 2) {
+			held_y = whole(float(ty) + fy - cfy, held_y, had && (held & 2));
+			dy     = held_y + cdy - ty;
+			holding |= 2;
+		}
+	}
+	held      = holding;
+	drawn_dx  = dx;
+	drawn_dy  = dy;
+	drawn_at  = now;
+	drawn_set = true;
+}
 
 /*
  *  Smooth walking, each frame while it's on its way: someone drawn well
@@ -1589,6 +1641,12 @@ void Actor::follow(const Actor* leader) {
 	if (Actor::is_dead() || !can_act()) {
 		return;    // Not when dead, paralyzed, or asleep.
 	}
+	// Formation steps already keep nearby companions on the Avatar's route.
+	// Don't launch a second walk to the cursor when a short segment ends.
+	if (party_id >= 0 && gwin->is_smooth_walk() && gwin->walk_in_formation && leader == gwin->get_main_actor()
+		&& distance(leader) <= std::max(6, Party_manager::trail_gap(party_id) + 1)) {
+		return;
+	}
 	int              delay = 0;
 	int              dist;    // How close to aim for.
 	const Tile_coord leaderpos = leader->get_tile();
@@ -1598,7 +1656,7 @@ void Actor::follow(const Actor* leader) {
 		// Aim for leader's dest.
 		dist = 2 + party_id / 3;
 		if (gwin->is_smooth_walk() && party_id >= 0) {
-			dist = 3 + party_id;    // (Further back, each in turn: not all crowding him.)
+			dist = Party_manager::trail_gap(party_id);    // (Further back, each in turn: not all crowding him.)
 		}
 		goal    = leader->get_dest();
 		goal.tx = Approach(pos.tx, goal.tx, dist);
@@ -2342,9 +2400,11 @@ void Actor::paint_weapon() {
 			Image_buffer8*   ib   = gwin->get_win()->get_ib8();
 			const Gbuf_stamp prev = ib->get_gstamp();
 			Gbuf_stamp       s    = prev;
-			if (Game_render::apply_magic_glow(s, shnum)) {
-				ib->set_gstamp(s);
+			Game_render::apply_magic_glow(s, shnum);
+			if ((s.flags & Gbuf::Actor) != 0 && (s.material & 15) == Gbuf::Person) {
+				s.material |= Gbuf::Held;
 			}
+			ib->set_gstamp(s);
 			wsid.paint_shape(xoff, yoff);
 			ib->set_gstamp(prev);
 		}
@@ -5287,8 +5347,10 @@ void Npc_actor::remove_schedule(int time) {
  */
 
 void Actor::slide_from(int dx, int dy, int ms) {
-	walk_dx    = dx;
-	walk_dy    = dy;
+	walk_dx    = float(dx);
+	walk_dy    = float(dy);
+	drawn_set  = false;
+	sliding    = true;
 	walk_side  = 0;
 	walk_start = gwin->get_frame_ticks();
 	walk_last  = walk_start;
@@ -5308,6 +5370,71 @@ void Actor::slide_from(int dx, int dy, int ms) {
 
 void Actor::update_stride(Uint32 now) {
 	const int pct = gwin->get_walk_sideways();
+	// A companion following the Avatar step by step takes its steps when the
+	// Avatar does, but is drawn coming after at its own pace: trailing on a
+	// run, catching up when the Avatar stops.  Its legs went by the steps: a
+	// pose a step, with a standing one between every two, in bursts on a run
+	// and not at all while it caught up.  They go by the ground it covers
+	// as it's drawn, left and right a tile each, as the Avatar's do; and it
+	// stands when it's there.
+	if (frame_time <= 0 && is_in_party() && this != gwin->get_main_actor()) {
+		float fx;
+		float fy;
+		get_walk_offset_f(now, fx, fy);
+		const Tile_coord t     = get_tile();
+		const float      x     = float(t.tx * c_tilesize) + fx;
+		const float      y     = float(t.ty * c_tilesize) + fy;
+		const float      world = float(c_num_tiles * c_tilesize);
+		auto             wrap  = [world](float d) {
+            return d - world * std::floor(d / world + 0.5f);
+		};
+		// (A diagonal step is a stride, as one straight on is.)
+		const float moved = std::max(std::abs(wrap(x - trail_x)), std::abs(wrap(y - trail_y)));
+		trail_x           = x;
+		trail_y           = y;
+		const int cur = get_framenum();
+		// (Only while it's walking: not swinging a sword, say, nor knocked
+		// back.)
+		if ((cur & 15) > 2 || moved > float(2 * c_tilesize) || sliding) {
+			return;
+		}
+		const int              facing = (cur & 0x30) == 0 ? north : (cur & 0x30) == 16 ? south : (cur & 0x30) == 32 ? west : east;
+		const Frames_sequence* fs     = get_frames(facing);
+		if (!fs || fs->get_count() < 2 || (cur & 0x30) != (fs->get_frame(0) & 0x30)) {
+			return;
+		}
+		if (!is_walk_offset(now)) {    // There.
+			if (cur != fs->get_resting()) {
+				change_frame(fs->get_resting());
+			}
+			return;
+		}
+		// Its two walking poses (the list has the standing one between).
+		int step[2] = {-1, -1};
+		for (int i = 1; i < fs->get_count(); i++) {
+			const int f = fs->get_frame(i);
+			if (f == fs->get_resting() || f == step[0]) {
+				continue;
+			}
+			if (step[0] < 0) {
+				step[0] = f;
+			} else {
+				step[1] = f;
+				break;
+			}
+		}
+		if (step[1] < 0) {
+			return;
+		}
+		trail_at += moved;
+		// (Straight left or right the Avatar's strides are longer: below.)
+		const float stride_len = float(c_tilesize) * (walk_side != 0 && pct < 100 ? 100.0f / float(pct) : 1.0f);
+		const int   frame      = step[int(trail_at / stride_len) & 1];
+		if (frame != cur) {
+			change_frame(frame);
+		}
+		return;
+	}
 	int       ox;
 	int       oy;
 	get_walk_offset(now, ox, oy);

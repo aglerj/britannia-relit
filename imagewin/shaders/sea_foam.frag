@@ -18,8 +18,8 @@
  *  sea_foam.frag - The sea's foam (sea.glsl), carried on the flow from one
  *  frame to the next.  Writes R: whitewater (fresh, thick foam), G: lace
  *  (what's left as it thins, a web of bubbles that lasts), B: how wet the
- *  sand is (1 where the water is, drying over half a minute after it's
- *  gone), A: how hard the water's breaking there.
+ *  sand is (1 under water, fading as it dries), A: how hard the water's
+ *  breaking there.
  *
  *  Foam is made where a wave breaks (its front steep, the water piling
  *  in), along the edge of each wash up the sand, where the water rushes
@@ -119,6 +119,8 @@ void main() {
 
 	float spawn = 0.0;
 	float brk   = 0.0;
+	float trapped = 0.0;
+	float storm = sea_storm();
 	if (wet) {
 		// The water's slope (from wet texels only: not up onto the sand).
 		float e0    = sea_surface(s);
@@ -134,29 +136,46 @@ void main() {
 		if (s.a < 0.0) {
 			brk = max(brk, smoothstep(0.5, 0.85, s.r / max(h, 0.05)) * smoothstep(0.03, 0.12, s.r));
 		}
-		spawn += brk * 7.0;
+		// Adjacent stretches of a crest tumble at different times. Leave
+		// gaps between groups of bubbles, especially on quiet beaches.
+		float groups = smoothstep(0.22, 0.75, noise(w * 0.061 + vec2(time * 0.16, -time * 0.09)));
+		float breaker = mix(0.12, 1.0, groups) * mix(0.64, 1.1, storm);
+		brk *= breaker;
+		spawn += brk * 5.2;
 		// The front of the wash running up onto dry sand.
 		float front = 0.0;
-		bool  post  = false;
+		float impact = 0.0;
 		for (int k = 0; k < 4; k++) {
 			vec4 q   = k == 0 ? sw : k == 1 ? se : k == 2 ? sn : ss;
 			vec2 dir = vec2(k == 0 ? -1.0 : k == 1 ? 1.0 : 0.0, k == 2 ? -1.0 : k == 3 ? 1.0 : 0.0);
 			if (!sea_wall(q.a) && sea_depth(q) <= SEA_DRY) {
 				front = max(front, dot(vel, dir));
 			}
-			post = post || sea_wall(q.a);
+			// A solid foot catches the incoming flow. Sample just inside
+			// the silhouette too, where the solver extends the bed under
+			// raised art. Ignore people, hull wakes and the grid border.
+			ivec2 edge = sea_clamp(t + ivec2(dir) * (sea_wall(q.a) ? 1 : 2));
+			float mask = texelFetch(u_mask, edge, 0).g;
+			if (mask > 0.25 && mask < 0.75) {
+				vec4 g = texelFetch(u_gbuf, edge, 0);
+				if ((flags_of(g) & (ACTOR | FLOATING | UNLIT)) == 0 && g.g * 255.0 <= 4.0) {
+					float hit = max(dot(vel, dir), 0.0) + 0.4 * abs(dot(vel, vec2(-dir.y, dir.x)));
+					impact = max(impact, hit);
+					trapped = 1.0;
+				}
+			}
 		}
-		spawn += smoothstep(0.5, 2.5, front) * 2.5;
+		spawn += smoothstep(0.5, 2.5, front) * 1.75 * breaker;
 		// Whitecaps: out at sea, where a crest of the wind's waves tumbles
 		// over (ocean.frag); the foam's left behind as the crest moves on.
 		float J  = texelFetch(u_ocean, t, 0).a;
 		float Wa = texelFetch(u_wake, t, 0).a;    // A ship's wake: how much of one, + its crests tumbling over.
-		spawn += smoothstep(0.45, 0.15, J) * smoothstep(-2.0, -4.0, s.a) * 5.0 * (1.0 - 0.8 * min(Wa, 1.0));
+		spawn += (1.0 - smoothstep(0.15, 0.45, J)) * smoothstep(2.0, 4.0, -s.a) * 3.8 * (1.0 - 0.8 * min(Wa, 1.0));
 		spawn += max(Wa - 1.0, 0.0) * 1.0;
-		// Water rushing past a post or a rock.
-		float speed = length(vel);
-		if (post) {
-			spawn += smoothstep(0.4, 2.0, speed) * 2.0;
+		if (trapped > 0.0) {
+			// The long swell and short wind waves both strike the foot.
+			float chop = length(texelFetch(u_ocean, t, 0).gb) * smoothstep(0.7, 2.0, h);
+			spawn += smoothstep(0.025, 0.41, impact + chop) * (0.14 + 1.24 * groups) * mix(1.4, 1.95, storm);
 		}
 	}
 	// People wading, ships, fish.
@@ -202,12 +221,21 @@ void main() {
 	// (Lace lasts out at sea; in the churn of the shallows, and on the
 	// sand, it soon goes.)
 	float deep = smoothstep(1.0, 4.0, h);
-	float lace = foam.g * exp(-dt / mix(2.5, 4.5, deep)) + thinned * 0.5;
+	// Fresh foam moves on. Older bubbles linger against a solid edge.
+	vec4 previous = last(t);
+	float pooled = mix(foam.g, previous.g, trapped * 0.73);
+	float lace = pooled * exp(-dt / (mix(2.1, 4.5, deep) + 2.0 * trapped)) + thinned * 0.46;
 
 	if (!wet) {
 		white *= exp(-dt / 0.35);
 		lace *= exp(-dt / 2.0);
 	}
-	float sand = wet ? 1.0 : max(last(t).b - dt / 12.0, 0.0);    // (The sand dries in a dozen seconds: the wet band draws back between waves.)
+	// Pockets of finer sand hold water longer. Keep this history on
+	// the ground, separate from the floating foam.
+	float sand = wet ? 1.0 : previous.b;
+	if (!wet && sand > 0.0) {
+		float dry_time = mix(7.0, 19.0, noise(w * 0.12 + 8.6));
+		sand = max(sand - dt / dry_time, 0.0);
+	}
 	o_color    = vec4(min(white, 1.5), min(lace, 0.9), sand, brk);
 }

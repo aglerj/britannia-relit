@@ -26,8 +26,12 @@
 #include "climate.h"
 
 #include "effects.h"
+#include "chunks.h"
+#include "chunkter.h"
 #include "game.h"
+#include "gamemap.h"
 #include "gamewin.h"
+#include "hdlights.h"
 #include "lightrender.h"
 
 #include <algorithm>
@@ -114,6 +118,75 @@ namespace {
 		float dry;        // 1: no rain or snow at all (desert), and warmer.
 		float mild;       // Degrees warmer in winter (islands, by the sea).
 	};
+
+	/*
+	 *  Serpent Isle's.  (Its frozen north isn't here: that is wherever the
+	 *  ground is snow and ice, Frozen_at.)
+	 */
+	const Region si_regions[] = {
+			// Storms: the coast the story opens on, the straits.
+			{ 600, 2450, 420, 0.04f, 0.22f,  0.0f, 0,    0, 0, 0}, // West of Monitor.
+			{1300, 2150, 300, 0.04f, 0.18f,  0.0f, 0,    0, 0, 0}, // The Sleeping Bull.
+			{1900, 1900, 320, 0.05f, 0.22f,  0.0f, 0,    0, 0, 0}, // The strait before Moonshade.
+			{1700, 2700, 300, 0.04f, 0.18f,  0.0f, 0,    0, 0, 0}, // The southern sea.
+			// Fog: the swamp, and Fawn out on the water.
+			{1560, 1480, 280, 0.03f,  0.0f, 0.16f, 0,    0, 0, 0}, // Gorlab swamp.
+			{1050, 1800, 240,  0.0f,  0.0f, 0.10f, 0,    0, 0, 0}, // Fawn.
+			// Under the ice: the snow comes early and goes late.
+			{1450, 1200, 420, 0.02f,  0.0f,  0.0f, 5,    0, 0, 0}, // The northern forest.
+			{ 600, 1350, 330, 0.02f,  0.0f,  0.0f, 5,    0, 0, 0}, // The western forest.
+			{2330, 1100, 260, 0.02f,  0.0f,  0.0f, 4,    0, 0, 0}, // The isles of the north-east.
+			// The sea keeps the winters mild.
+			{2300, 1900, 460,  0.0f,  0.0f,  0.0f, 0,    0, 0, 6}, // Moonshade.
+			{1050, 1800, 260,  0.0f,  0.0f,  0.0f, 0,    0, 0, 5}, // Fawn.
+			{2070, 1320, 200,  0.0f,  0.0f,  0.0f, 0,    0, 0, 5}, // The Mad Mage's isle.
+	};
+
+	/*
+	 *  How much the ground round a tile is ground that's always snow and
+	 *  ice (hd_lights.txt 'snow': Serpent Isle's north), 0-1: it never
+	 *  thaws there.  (The last place asked about is kept.)
+	 */
+	float Frozen_at(double tx, double ty) {
+		static int   at_x = -100000;
+		static int   at_y = -100000;
+		static int   game = -1;
+		static float kept = 0;
+		Game_window* gwin = Game_window::get_instance();
+		Game_map*    map  = gwin ? gwin->get_map() : nullptr;
+		if (!map) {
+			return 0;
+		}
+		const int qx = int(std::floor(tx / 8));
+		const int qy = int(std::floor(ty / 8));
+		if (qx == at_x && qy == at_y && game == int(Game::get_game_type())) {
+			return kept;
+		}
+		at_x = qx;
+		at_y = qy;
+		game = int(Game::get_game_type());
+		Hd_object_table& table = Hd_object_table::get();
+		int              snow  = 0;
+		int              all   = 0;
+		for (int dy = -24; dy <= 24; dy += 6) {
+			for (int dx = -24; dx <= 24; dx += 6) {
+				const int x = (qx * 8 + 4 + dx + c_num_tiles) % c_num_tiles;
+				const int y = (qy * 8 + 4 + dy + c_num_tiles) % c_num_tiles;
+				// (From the map's terrain itself: far from the party, the
+				// chunk there hasn't been read.)
+				const Chunk_terrain* terrain
+						= Game_map::get_terrain(map->get_terrain_num(x / c_tiles_per_chunk, y / c_tiles_per_chunk));
+				if (!terrain) {
+					continue;
+				}
+				const ShapeID flat = terrain->get_flat(x % c_tiles_per_chunk, y % c_tiles_per_chunk);
+				all++;
+				snow += !flat.is_invalid() && table.is_snow(flat.get_shapenum()) ? 1 : 0;
+			}
+		}
+		kept = all ? smoothstep(0.06f, 0.3f, float(snow) / float(all)) : 0.0f;
+		return kept;
+	}
 
 	const Region bg_regions[] = {
 			// Storms.
@@ -224,7 +297,7 @@ int Climate::day_for(int day, Season s, int in_season) {
 Climate::Sky Climate::sample(double tx, double ty, double minutes) {
 	const double hours = minutes / 60.0;
 	const double hour  = std::fmod(hours, 24.0);
-	const double doy   = std::fmod(hours / 24.0 + start_day, double(year_days));
+	const double doy   = std::fmod(hours / 24.0 + first_day(), double(year_days));
 	// By region.
 	float wet   = 0;
 	float storm = 0;
@@ -233,8 +306,11 @@ Climate::Sky Climate::sample(double tx, double ty, double minutes) {
 	float gloom = 0;
 	float dry   = 0;
 	float mild  = 0;
-	if (GAME_BG) {
-		for (const Region& r : bg_regions) {
+	const Region* regions = GAME_SI ? si_regions : bg_regions;
+	const size_t  count   = GAME_SI ? std::size(si_regions) : GAME_BG ? std::size(bg_regions) : 0;
+	{
+		for (size_t i = 0; i < count; i++) {
+			const Region& r = regions[i];
 			const float d = float(std::hypot(tx - r.x, ty - r.y));
 			const float w = 1 - smoothstep(0.5f * r.r, r.r, d);
 			if (w <= 0) {
@@ -268,6 +344,10 @@ Climate::Sky Climate::sample(double tx, double ty, double minutes) {
 	s.cloud            = std::max(smoothstep(0.43f, 0.70f, h + 0.25f * dry), gloom);
 	s.temp = 8 + 13 * summer + 4 * float(std::cos(tau * (hour - 15) / 24)) * (1 - 0.6f * s.cloud)
 			 + (float(ty) / 3072 - 0.45f) * 8 - cold + dry * (5 + 4 * winter) + mild * (0.5f - 0.5f * summer);
+	// (Never above freezing on ground that's always snow and ice.)
+	if (const float frozen = Frozen_at(tx, ty); frozen > 0) {
+		s.temp = std::min(s.temp, s.temp * (1 - frozen) - 5.0f * frozen);
+	}
 	// Snow falls from lighter cloud than rain does.
 	const float flakes = 1 - smoothstep(0.0f, 2.0f, s.temp);
 	const float lo     = 0.615f - 0.045f * flakes;
@@ -303,6 +383,7 @@ Climate::Ground Climate::ground_at(double tx, double ty, double minutes) {
 	for (long h = std::max(now - history_hours, 0L); h < now; h++) {
 		step(g, sample(tx, ty, h * 60.0 + 30), h * 60.0 + 30);
 	}
+	g.snow = std::max(g.snow, Frozen_at(tx, ty));    // (It always lies there.)
 	return g;
 }
 
@@ -313,7 +394,11 @@ Climate& Climate::get() {
 
 bool Climate::active() {
 	const Game_window* gwin = Game_window::get_instance();
-	return gwin && GAME_BG && gwin->shows_hd_weather() && Light_frame::get().seasons;
+	return gwin && (GAME_BG || GAME_SI) && gwin->shows_hd_weather() && Light_frame::get().seasons;
+}
+
+int Climate::first_day() {
+	return GAME_SI ? start_day_si : start_day;
 }
 
 void Climate::update(int tx, int ty, double minutes) {
@@ -339,9 +424,13 @@ void Climate::update(int tx, int ty, double minutes) {
 	grd.snow      = hour_from.snow + (hour_to.snow - hour_from.snow) * t;
 	grd.ice       = hour_from.ice + (hour_to.ice - hour_from.ice) * t;
 	// Thunder: now and then in a storm, more often the worse it is.
-	const long minute = long(minutes);
-	if (minute != lightning_checked) {
+	// (By the clock on the wall too: a night that goes by in seconds, slept
+	// through, would flash many times a second.)
+	const long          minute = long(minutes);
+	const unsigned long now    = Game::get_ticks();
+	if (minute != lightning_checked && (now - lightning_at >= 3000 || now < lightning_at)) {
 		lightning_checked = minute;
+		lightning_at      = now;
 		if (!quiet && sky.storm > 0.5f && std::rand() % 100 < int(55 * sky.storm)) {
 			Game_window::get_instance()->get_effects()->add_effect(
 					std::make_unique<Lightning_effect>(1, std::rand() % 4000));
@@ -350,7 +439,7 @@ void Climate::update(int tx, int ty, double minutes) {
 }
 
 void Climate::sun_for(double minutes, float& day_length, float& peak) {
-	const double doy    = std::fmod(minutes / (60.0 * 24) + start_day, double(year_days));
+	const double doy    = std::fmod(minutes / (60.0 * 24) + first_day(), double(year_days));
 	const float  summer = float(std::cos(tau * (doy / year_days - 0.375)));
 	day_length          = 13.5f + 4.25f * summer;    // 4:15-21:45 at midsummer, 8:30-17:30 at midwinter.
 	peak                = 47 + 17 * summer;

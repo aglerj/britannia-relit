@@ -40,7 +40,12 @@ class Image_buffer8 : public Image_buffer {
 	// The glass layer (laid out the same): whatever is painted here hides
 	// the glass painted there earlier, so it's cleared.
 	unsigned char* glass_bits = nullptr;
-	Gbuf_stamp     gstamp;
+	// Trees the lighting draws by themselves, swaying (treelayer.h): the
+	// trees each pixel painted here is in front of (a bit each), taken from
+	// those met so far in painting ('tree_seen', laid out the same).
+	uint32*    tree_front = nullptr;
+	uint32*    tree_seen  = nullptr;
+	Gbuf_stamp gstamp;
 
 	void gspan(int x, int y, int n) {
 		if (gbits && n > 0) {
@@ -48,6 +53,9 @@ class Image_buffer8 : public Image_buffer {
 			gstamp.stamp(gbits + offset, nbits + offset, x, y, n);
 			if (glass_bits) {
 				std::memset(glass_bits + offset, 255, n);
+			}
+			if (tree_front) {
+				std::memcpy(tree_front + offset, tree_seen + offset, n * sizeof(uint32));
 			}
 		}
 	}
@@ -86,6 +94,25 @@ public:
 		glass_bits = g;
 	}
 
+	// (Both laid out as the pixel bits, or null.)
+	void set_tree_planes(uint32* front, uint32* seen) {
+		tree_front = front;
+		tree_seen  = seen;
+	}
+
+	// Paint somewhere else: into a store 'line_width' wide and 'height'
+	// rows high (with surface and normal planes laid out the same), where
+	// screen pixel (x, y) is the store's (x + ox, y + oy).  (A sheet of
+	// sprites: treelayer.h.)
+	void place(unsigned char* store, uint32* surface, uint32* normals, int ox, int oy) {
+		const int origin = oy * int(line_width) + ox;
+		offset_x         = ox;
+		offset_y         = oy;
+		bits             = store + origin;
+		gbits            = surface + origin;
+		nbits            = normals + origin;
+	}
+
 	// Record the current stamp over a rectangle without painting.
 	void gstamp_rect(int x, int y, int w, int h) {
 		int srcx = 0;
@@ -101,8 +128,10 @@ public:
 	// Within a rectangle, the pixels of material 'from' whose colour 'which'
 	// marks (by palette index) get material 'mat' in the G-buffer, and the
 	// flags 'add' (a piece of ground that's part one thing, part another: a
-	// shore's sand, say).
-	void gmaterial_where(int x, int y, int w, int h, const bool* which, uint8 from, uint8 mat, uint8 add = 0) {
+	// shore's sand, say).  'keep': the material's marks (its high bits)
+	// that stay.
+	void gmaterial_where(
+			int x, int y, int w, int h, const bool* which, uint8 from, uint8 mat, uint8 add = 0, uint8 keep = 0x20) {
 		int srcx = 0;
 		int srcy = 0;
 		if (!gbits || !clip(srcx, srcy, w, h, x, y)) {
@@ -112,7 +141,8 @@ public:
 			const int off = (y + row) * line_width + x;
 			for (int i = 0; i < w; i++) {
 				if (((gbits[off + i] >> 24) & 0x0f) == from && which[bits[off + i]]) {
-					gbits[off + i] = (gbits[off + i] & 0x20ffffffu) | (uint32(add) << 16) | (uint32(mat) << 24);
+					gbits[off + i] = (gbits[off + i] & ((uint32(keep & 0xf0) << 24) | 0xffffffu)) | (uint32(add) << 16)
+									 | (uint32(mat) << 24);
 				}
 			}
 		}
@@ -208,6 +238,9 @@ public:
 				nbits[offset] = n;
 				if (glass_bits) {
 					glass_bits[offset] = 255;
+				}
+				if (tree_front) {
+					tree_front[offset] = tree_seen[offset];
 				}
 			}
 		}

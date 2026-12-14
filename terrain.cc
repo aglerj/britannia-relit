@@ -12,7 +12,7 @@
 #include "terrain.h"
 
 #include "actors.h"
-
+#include "barge.h"
 #include "chunks.h"
 #include "exult_constants.h"
 #include "gamemap.h"
@@ -54,7 +54,9 @@ namespace {
 		Water    = 1,    // Water, swamp, the void: kept level.
 		Built    = 2,    // Buildings, walls, roofs, paved ground: kept level round them.
 		Mountain = 4,    // The land climbs to them.
-		Desert   = 8     // Desert ground (hd_lights.txt 'dunes'): dunes deep in it.
+		Desert   = 8,    // Desert ground (hd_lights.txt 'dunes'): dunes deep in it.
+		Roofed   = 16,   // A house footprint, even where it meets a cliff.
+		RockEdge = 32    // Temporary, until all the neighbours of the rock are known.
 	};
 
 	int Wrap(int t) {
@@ -187,7 +189,10 @@ namespace {
 			|| m == Gbuf::Track) {
 			return Open;
 		}
-		if (m == Gbuf::Roof || m == Gbuf::Cave || info.get_shape_class() == Shape_info::building) {
+		if (m == Gbuf::Roof) {
+			return Built | Roofed;
+		}
+		if (m == Gbuf::Cave || info.get_shape_class() == Shape_info::building) {
 			return Built;
 		}
 		// Walls, gates, fences, wells: tall solid things (not trees, bushes
@@ -202,7 +207,7 @@ namespace {
 
 namespace {
 	// The middle chunk's tiles built on (1), from the kinds of tile in the
-	// window round it (Terrain::classify): Built, and not by a mountain
+	// window round it (Terrain::classify): roofs, plus built tiles away from mountains
 	// (what's built right at one is a dungeon's walls in the rock, or a cave
 	// mouth's, not a building; held level, every range and its foothills were
 	// flattened): no corner of it within 1.5 tiles of a corner touching the
@@ -230,7 +235,14 @@ namespace {
 		}
 		for (int y = 0; y < N; y++) {
 			for (int x = 0; x < N; x++) {
-				bool built = (kinds[size_t((N + y) * Win + N + x)] & Built) != 0;
+				const uint8 kind = kinds[size_t((N + y) * Win + N + x)];
+				// A roof identifies a real building even beside a cave mouth.
+				// Keep its whole floor on one terrace (the House of Games).
+				if (kind & Roofed) {
+					out[size_t(y * N + x)] = 1;
+					continue;
+				}
+				bool built = (kind & Built) != 0;
 				// (Its corners are x..x+1, y..y+1; those within 1.5 of one,
 				// x-1..x+2, y-1..y+2: in 'by_rock', +1.)
 				for (int cy = y; cy <= y + 3 && built; cy++) {
@@ -556,7 +568,7 @@ bool Terrain::classify(int cx, int cy, uint8* kinds) {
 				const int ey    = (j + 1) * N + obj->get_ty();
 				const int sx    = ex - obj->get_info().get_3d_xtiles(frame) + 1;
 				const int sy    = ey - obj->get_info().get_3d_ytiles(frame) + 1;
-				if (kind == Built) {    // (Below, once the mountains are all in.)
+				if (kind == Built) {    // Only unroofed pieces need the rock test below.
 					built.push_back({sx, sy, ex, ey});
 					continue;
 				}
@@ -568,8 +580,9 @@ bool Terrain::classify(int cx, int cy, uint8* kinds) {
 	// the rock and standing out from it) is part of the range: it rises with
 	// the rock.  (Taken as built, it held the land level round it, into the
 	// mountain: the range's pieces then stood at different heights, open
-	// seams between them.)  A house or a wall against the rock keeps the
-	// land level all the same, by its other pieces.
+	// seams between them.)  Only test against the original rock. Marking
+	// each neighbour as Mountain immediately propagated through adjoining
+	// walls in object order, even across a whole building.
 	for (const auto& [sx, sy, ex, ey] : built) {
 		bool rock = false;
 		for (int ty = std::max(sy - 1, 0); ty <= std::min(ey + 1, Win - 1) && !rock; ty++) {
@@ -577,14 +590,21 @@ bool Terrain::classify(int cx, int cy, uint8* kinds) {
 				rock = (kinds[size_t(ty * Win + tx)] & Mountain) != 0;
 			}
 		}
-		Mark(sx, sy, ex, ey, rock ? Mountain : Built);
+		Mark(sx, sy, ex, ey, rock ? RockEdge : Built);
 	}
 	// Under a mountain range the ground is often the void, or water: never
 	// seen, and not to keep the land level there.  (It held some pieces of a
 	// range down at 0 and let the others rise: steps, and open seams.)
 	for (int k = 0; k < Win * Win; k++) {
-		if (kinds[size_t(k)] & Mountain) {
-			kinds[size_t(k)] &= uint8(~Water);
+		uint8& kind = kinds[size_t(k)];
+		if (kind & RockEdge) {
+			kind &= uint8(~RockEdge);
+			if (!(kind & Roofed)) {
+				kind |= Mountain;
+			}
+		}
+		if (kind & Mountain) {
+			kind &= uint8(~Water);
 		}
 	}
 	return complete;
@@ -654,23 +674,23 @@ void Terrain::make(int cx, int cy, Raw_heights& out) {
 	if (edges > 0 && edges < Corners * Corners) {
 		Distances(desert);
 	}
-	// The dunes: long ridges across the wind (from the west-south-west),
-	// rising gently on the windward side and falling more steeply on the lee,
-	// their crests wavering, higher here and lower there.
-	const float wind_x  = 0.94f;
-	const float wind_y  = 0.34f;
-	const float dune_l  = std::max(tuning.dune_length, 4.0f);
-	auto        dune_at = [&](float X, float Y) {
-        const float along  = X * wind_x + Y * wind_y;
-        const float across = Y * wind_x - X * wind_y;
-        const float bend   = 5.0f * (Value_noise(across, 0.5f * along, 32, 7, map_num) - 0.5f)
-                           + 2.0f * (Value_noise(across, along, 12, 8, map_num) - 0.5f);
-        float       phase  = (along + bend) / dune_l;
-        phase -= std::floor(phase);
-        const float rise   = 0.7f;    // (Of each wave, the windward side.)
-        const float shape  = phase < rise ? Smoothstep(0.0f, rise, phase) : 1.0f - Smoothstep(rise, 1.0f, phase);
-        const float swell  = 0.55f + 0.45f * Value_noise(X, Y, 48, 9, map_num);
-        return tuning.dunes * shape * swell;
+	// Long dune faces across the prevailing wind (frame.glsl). Bend the
+	// crests in world space. Where a ridge tails off a shorter one grows
+	// at an angle to it, breaking up the rows without a seam at a chunk.
+	const float spacing = std::max(tuning.dune_length, 4.0f);
+	auto ridge = [](float phase) {
+		const float t = phase - std::floor(phase);
+		return t < 0.69f ? Smoothstep(0.0f, 0.69f, t) : 1.0f - Smoothstep(0.69f, 1.0f, t);
+	};
+	auto dune_at = [&](float X, float Y) {
+		const float along  = 0.95f * X - 0.30f * Y;
+		const float across = 0.30f * X + 0.95f * Y;
+		const float bend   = 14.0f * (Value_noise(across, along, 32, 7, map_num) - 0.5f)
+							 + 3.5f * (Value_noise(across, along, 12, 8, map_num) - 0.5f);
+		const float bank   = Smoothstep(0.18f, 0.80f, Value_noise(X, Y, 28, 9, map_num));
+		const float wide   = ridge((along + bend) / spacing);
+		const float spur   = ridge((along + 0.32f * across + 0.5f * bend) / (0.72f * spacing));
+		return tuning.dunes * (wide * (0.42f + 0.58f * bank) + spur * (0.48f - 0.40f * bank));
 	};
 	// The heights of the middle chunk's corners.
 	const float k_scale   = scale();
@@ -694,6 +714,7 @@ void Terrain::make(int cx, int cy, Raw_heights& out) {
 			const float foot  = tuning.foothills * std::pow(std::max(0.0f, 1.0f - rocks / reach), 2.0f);
 			const float keep  = Smoothstep(clear, clear + ramp, water);
 			const float deep  = Smoothstep(2.0f, 7.0f, std::min(float(std::sqrt(desert[w])), Far));
+			out.desert[size_t(y * N + x)] = uint8(std::lround(255.0f * deep * keep));
 			const float dunes = deep > 0.0f ? deep * dune_at(X, Y) : 0.0f;
 			// (Under a mountain range and right by it, only the foothills: its
 			// pieces are raised whole, each by the land under it, so with the
@@ -1070,10 +1091,13 @@ int Terrain::corner_q(int tx, int ty) {
 	return chunk(tx / N, ty / N).q[size_t((ty % N) * N + tx % N)];
 }
 
-void Terrain::fill(int tx0, int ty0, int w, int h, uint8* out, int stride) {
+void Terrain::fill(int tx0, int ty0, int w, int h, uint8* out, int stride, uint8* desert) {
 	if (!on) {
 		for (int j = 0; j < h; j++) {
 			std::fill_n(out + size_t(j) * stride, w, uint8(0));
+			if (desert) {
+				std::fill_n(desert + size_t(j) * stride, w, uint8(0));
+			}
 		}
 		return;
 	}
@@ -1085,8 +1109,14 @@ void Terrain::fill(int tx0, int ty0, int w, int h, uint8* out, int stride) {
 			const int            tx   = Wrap(tx0 + i);
 			const int            cols = std::min(N - tx % N, w - i);
 			const Chunk_heights& c    = chunk(tx / N, ty / N);
+			const uint8* sand = desert ? raw(tx / N, ty / N).desert : nullptr;
 			for (int r = 0; r < rows; r++) {
-				std::copy_n(&c.q[size_t((ty % N + r) * N + tx % N)], cols, out + size_t(j + r) * stride + i);
+				const size_t from = size_t((ty % N + r) * N + tx % N);
+				const size_t to   = size_t(j + r) * stride + i;
+				std::copy_n(c.q + from, cols, out + to);
+				if (sand) {
+					std::copy_n(sand + from, cols, desert + to);
+				}
 			}
 			i += cols;
 		}
@@ -1290,7 +1320,8 @@ bool Terrain::dump_kinds(int tx0, int ty0, int w, int h, const char* path) {
 					const int i = ci + x - tx0;
 					const int j = cj + y - ty0;
 					if (i >= 0 && j >= 0 && i < w && j < h) {
-						out[size_t(j) * w + i] = kinds[size_t((N + y) * Win + N + x)];
+						// Keep the diagnostic map's existing flags. Roofs count as built.
+						out[size_t(j) * w + i] = kinds[size_t((N + y) * Win + N + x)] & ~Roofed;
 					}
 				}
 			}
@@ -1309,6 +1340,22 @@ bool Terrain::dump_kinds(int tx0, int ty0, int w, int h, const char* path) {
 int Terrain::under_object(const Game_object* obj) {
 	if (!on) {
 		return 0;
+	}
+	// A flying carpet, its passengers and cargo share one plane. At
+	// cruising lift there is no ground lookup, even for the camera.
+	if (const auto* b = Game_window::get_instance()->get_flying_carpet();
+		b && obj->get_lift() >= b->get_lift() - 1 && b->is_grouped_member(obj)) {
+		constexpr int cruise    = 10;    // Ucscript::rise stops here.
+		constexpr int clearance = 6;     // Lifts above the hills, even on Bold.
+		const float   high      = std::min(64.0f, std::max(tuning.hills, tuning.foothills) * scale());
+		const int     base      = std::max(0, int(std::ceil(high)) - (cruise - clearance) * 4);
+		if (b->get_lift() >= cruise) {
+			return base;
+		}
+		// Blend to one point under the carpet during takeoff and landing.
+		const Tile_coord c = b->get_center();
+		const float ground = at_px((float(c.tx) + 0.5f) * c_tilesize, (float(c.ty) + 0.5f) * c_tilesize);
+		return int(std::lround(ground + (float(base) - ground) * float(b->get_lift()) / cruise));
 	}
 	const Tile_coord t = obj->get_tile();
 	if (const Actor* actor = obj->as_actor()) {

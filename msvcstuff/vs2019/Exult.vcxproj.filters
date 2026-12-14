@@ -203,7 +203,13 @@
     <ClCompile Include="..\..\respawn.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\treelayer.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\setupscreen.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\screencap.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\sleeplapse.cc">
@@ -844,7 +850,13 @@
     <ClInclude Include="..\..\respawn.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\treelayer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\setupscreen.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\screencap.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\sleeplapse.h">

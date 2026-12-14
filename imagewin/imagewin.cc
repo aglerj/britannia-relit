@@ -44,6 +44,7 @@ Boston, MA  02111-1307, USA.
 #include "manip.h"
 #include "mouse.h"
 #include "perf.h"
+#include "screenframe.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -598,9 +599,12 @@ void Image_window::alloc_gbuffer() {
 	delete glass_buf;
 	glass_buf = nullptr;
 	ib8->set_glass_plane(nullptr);
+	ib8->set_tree_planes(nullptr, nullptr);
+	tree_tracking = false;    // (Whoever wants it sets it again: treelayer.cc.)
 	if (!hd_lighting_wanted || !draw_surface) {
 		ib8->set_gbuffer(nullptr, nullptr);
 		gbuffer_store.clear();
+		tree_store.clear();
 		fx_store.clear();
 		glass_store.clear();
 		ceiling_pixels.clear();
@@ -613,6 +617,7 @@ void Image_window::alloc_gbuffer() {
 	std::fill(gbuffer_store.begin() + plane, gbuffer_store.end(), Gbuf::up_normal);
 	gbuffer_origin = ibuf->bits - static_cast<unsigned char*>(draw_surface->pixels);
 	ib8->set_gbuffer(gbuffer_store.data() + gbuffer_origin, gbuffer_store.data() + plane + gbuffer_origin);
+	tree_store.assign(2 * plane, 0);
 
 	// The effects layer, laid out exactly like ibuf.
 	fx_store.assign(plane, 255);
@@ -656,6 +661,39 @@ void Image_window::alloc_gbuffer() {
 
 Image_buffer8* Image_window::get_glass_buffer() {
 	return lighting ? static_cast<Image_buffer8*>(glass_buf) : nullptr;
+}
+
+bool Image_window::set_tree_tracking(bool on) {
+	auto* ib8 = static_cast<Image_buffer8*>(ibuf);
+	if (tree_store.empty() || !lighting) {
+		on = false;
+	}
+	if (on != tree_tracking) {
+		tree_tracking = on;
+		std::fill(tree_store.begin(), tree_store.end(), 0);
+		const size_t plane = tree_store.size() / 2;
+		if (on) {
+			ib8->set_tree_planes(tree_store.data() + gbuffer_origin, tree_store.data() + plane + gbuffer_origin);
+		} else {
+			ib8->set_tree_planes(nullptr, nullptr);
+		}
+	}
+	return tree_tracking;
+}
+
+uint32* Image_window::get_tree_planes(uint32*& seen, int& pitch, int& x0, int& y0, int& x1, int& y1) {
+	if (!tree_tracking || tree_store.empty()) {
+		seen = nullptr;
+		return nullptr;
+	}
+	const size_t plane = tree_store.size() / 2;
+	seen               = tree_store.data() + plane + gbuffer_origin;
+	pitch              = draw_surface->pitch;
+	x0                 = -int(gbuffer_origin % draw_surface->pitch);
+	y0                 = -int(gbuffer_origin / draw_surface->pitch);
+	x1                 = x0 + draw_surface->w;
+	y1                 = y0 + draw_surface->h;
+	return tree_store.data() + gbuffer_origin;
 }
 
 Image_buffer8* Image_window::get_fx_buffer() {
@@ -729,10 +767,21 @@ bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 	int vsync = 1;
 	config->value("config/video/vsync", vsync, vsync);
 	SDL_SetRenderVSync(screen_renderer, vsync);
+	// (Recording on a virtual screen: there the driver copies every frame to the screen through the X
+	// socket, a tenth of a second each.  A hidden window isn't presented at all; the picture's still drawn.)
+	if (std::getenv("EXULT_HIDDEN_WINDOW") != nullptr) {
+		SDL_HideWindow(screen_window);
+	}
 
 	SDL_DisplayID original_displayID = SDL_GetDisplayForWindow(screen_window);
 
-	if (fullscreen) {
+	// Framed full screen: the window covers the screen, the picture keeps
+	// the size it has in a window (screenframe.h).
+	Screen_frame& frame = Screen_frame::get();
+	if (fullscreen && Screen_frame::wanted() && frame.layout(screen_renderer, screen_window, w, h)) {
+		nativescale = 1.0f;
+	} else if (fullscreen) {
+		frame.off(screen_renderer, screen_window);
 		int dw;
 		int dh;
 		// with HighDPi this returns the higher resolutions
@@ -759,6 +808,7 @@ bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 		// available
 		SDL_SetRenderLogicalPresentation(screen_renderer, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 	} else {
+		frame.off(screen_renderer, screen_window);
 		// make sure the window has the right dimensions
 		SDL_SetWindowSize(screen_window, w, h);
 		// center the window on the screen
@@ -938,6 +988,7 @@ void Image_window::free_surface() {
 		static_cast<Image_buffer8*>(ibuf)->set_glass_plane(nullptr);
 	}
 	free_layer_textures();
+	Screen_frame::get().release();
 	delete lighting;    // Uses the renderer's GPU device.
 	lighting = nullptr;
 	if (screen_renderer != nullptr) {
@@ -1418,12 +1469,17 @@ void Image_window::FillGuardband() {
 	}
 }
 
+void (*Image_window::present_hook)(SDL_Renderer* renderer, int border) = nullptr;
+
 bool Image_window::screenshot(SDL_IOStream* dst, bool paletted) {
 	if (paletted && paletted_surface) {
 		return SaveIMG_RW(draw_surface, dst, true, guard_band);
 	} else if (screen_renderer) {
 		UpdateRect(nullptr, nullptr, true);
 		SDL_Surface* surf = SDL_RenderReadPixels(screen_renderer, nullptr);
+		if (Screen_frame::get().active()) {
+			SDL_SetRenderTarget(screen_renderer, nullptr);
+		}
 		if (!surf) {
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_RenderReadPixels failed when trying to make screenshot: " << (err ? err : "") << std::endl;
@@ -2374,7 +2430,8 @@ void Image_window::UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool fo
 		}
 
 		const bool lit = prepare_lit();
-		if (!SDL_SetRenderTarget(screen_renderer, nullptr)) {
+		// (Framed full screen: the picture's drawn apart, then set on its backdrop.)
+		if (!SDL_SetRenderTarget(screen_renderer, Screen_frame::get().target())) {
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_SetRenderTarget(screen_renderer, screen_texture_a) failed: " << (err ? err : "") << std::endl;
 			SDL_ClearError();
@@ -2397,8 +2454,12 @@ void Image_window::UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool fo
 
 	// Draw overlay layers on top of the main image, before presenting.
 	composite_layers();
+	if (!for_screenshot && present_hook) {
+		present_hook(screen_renderer, guard_band - light_margin);
+	}
 	if (!for_screenshot) {
 		auto perfcounter_srp = PerformanceTimer::GetScopedPerfTimer(__func__, " SDL_RenderPresent");
+		Screen_frame::get().present(screen_renderer);
 		if (!SDL_RenderPresent(screen_renderer)) {
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_RenderPresent failed: " << (err ? err : "") << std::endl;
@@ -2430,7 +2491,7 @@ bool Image_window::prepare_lit() {
 	// is being painted.)
 	return lighting->prepare(
 			draw_surface, gbuffer_store.data(), gbuffer_store.data() + plane, ceiling_store.data(), fx_store.data(),
-			glass_store.data(), albedo, live, frame,
+			glass_store.data(), tree_tracking && !tree_store.empty() ? tree_store.data() : nullptr, albedo, live, frame,
 			int(gbuffer_origin % draw_surface->pitch), int(gbuffer_origin / draw_surface->pitch), view);
 }
 

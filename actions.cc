@@ -311,7 +311,7 @@ int Path_walking_actor_action::handle_event(Actor* actor) {
 		}
 		if (get_party) {    // MUST be the Avatar.
 			Game_window* gwin = Game_window::get_instance();
-			gwin->get_party_man()->get_followers(newdir);
+			gwin->get_party_man()->get_followers(newdir, cur);
 			if (done) {
 				gwin->get_main_actor()->get_followers();
 			}

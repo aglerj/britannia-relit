@@ -133,6 +133,11 @@ public:
 		return 0;
 	}
 
+	// For the lighting: thunder and lightning (a storm, with its rain)?
+	virtual bool is_thunder() const {
+		return false;
+	}
+
 	// Drifting cloud shadows?  Fog?
 	virtual bool is_clouds() const {
 		return false;
@@ -385,6 +390,10 @@ public:
 
 	bool is_usecode_lightning() const override {
 		return from_usecode();
+	}
+
+	bool is_thunder() const override {
+		return true;
 	}
 
 	~Lightning_effect() override;

@@ -16,6 +16,8 @@
  *  this declare u_gbuf (the surface plane) first, and include frame.glsl.
  *  With HAS_CEILING defined they also declare u_ceil, the surface plane of
  *  roofs hidden while the Avatar is inside, which also block light.
+ *  With HAS_SWAY, u_index, the pixels' plane: trees swaying are met where
+ *  they stand, between the texels (swayed(), frame.glsl).
  */
 
 /*
@@ -36,6 +38,17 @@ vec3 trace_from     = vec3(0.0);
 // Set by whoever traces: the ray starts on a person (whose own body
 // doesn't shade them).
 bool trace_from_person = false;
+// A joined mountain is painted at summit height down to its last pixel.
+// Its silhouette cannot locate a cast or contact shadow on the land.
+bool trace_from_land = false;
+
+bool at_mountain_foot(vec4 g) {
+	int flags = flags_of(g);
+	int mat = material_of(g);
+	// Include people and loose stones standing on the lit ground.
+	return ((flags & (GROUND | ACTOR)) != 0 && mat != MAT_WATER)
+		|| (mat == MAT_STONE && (flags & BARE) == 0);
+}
 // Set by whoever traces: roofs hidden while the Avatar's inside (the
 // ceiling plane) don't count (ao.frag: they'd enclose every floor alike).
 bool trace_skip_ceiling = false;
@@ -46,6 +59,33 @@ bool hit_person  = false;
 // Set by solid_at(): where the surface it went by is, in the world (far
 // away for roofs and the ceiling, which aren't any object's own).
 vec3 hit_surface = vec3(-1e4);
+#ifdef HAS_SWAY
+// Set by whoever traces: where in its texel (-0.5 to 0.5 each way) this
+// texel's rays look at swaying trees, different from texel to texel
+// (sway_spot()).  A ray a texel meets a tree's edge as it passes the
+// middle of a texel, and so did all the others: the tree's shadow moved a
+// whole texel at once, every time the tree had moved that far.  Spread
+// over the texel, and blurred after, it moves a little at a time.
+vec2 sway_jitter = vec2(0.0);
+// A ray of trace()'s looks along its own line instead, by this much: the
+// part of a step sway_jitter's x says.  (Aside, the point looked at was no
+// longer on the ray, and a ray passing just in front of a crown, all the
+// way up it, found some texel of it standing nearer and stopped there: a
+// pale striped fringe, texels wide, beside every tree's shadow.)
+vec3 sway_along = vec3(0.0);
+#endif
+
+// The spot in its texel for sway_jitter: one of 16, each once in the
+// pattern's 4x4 texels (w: which of them this is).  Across by the ordered
+// pattern itself, so whichever of them lie past a tree's edge are spread
+// evenly among the rest, and down the same, taken in another order.  (In
+// quarters, four across by four down, those past an edge stood two and
+// two together: the blur after left them as stripes along the shadows.)
+vec2 sway_spot(ivec2 w) {
+	const int bayer[16] = int[](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	int       i         = bayer[w.y * 4 + w.x];
+	return (vec2(float(i), float((i * 7 + 3) & 15)) + 0.5) / 16.0 - 0.5;
+}
 
 /*
  *  A point on the unit disc, different from texel to texel: lights have a
@@ -54,14 +94,17 @@ vec3 hit_surface = vec3(-1e4);
  *  the further a shadow reaches from what casts it.  (Fixed to the world,
  *  so the pattern doesn't crawl as the view scrolls.)
  */
-vec2 disc_point(vec3 P) {
+vec2 disc_point(ivec2 w) {
 	// (A 4x4 ordered pattern, which the 5x5 blur after averages out
 	// evenly: soft edges that stay smooth as a shadow slides along.)
-	ivec2 w   = ivec2(floor(P.xy + env2.zw)) & 3;
 	const int bayer[16] = int[](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	float i   = float(bayer[w.y * 4 + w.x]);
 	float a   = i * 2.3999632;    // Golden angle.
 	return vec2(cos(a), sin(a)) * sqrt((i + 0.5) / 16.0);
+}
+
+vec2 disc_point(vec3 P) {
+	return disc_point(ivec2(floor(P.xy + env2.zw)) & 3);
 }
 
 /*
@@ -71,8 +114,11 @@ vec2 disc_point(vec3 P) {
 float leaf_gaps(vec3 Q) {
 	vec2  w = Q.xy + env2.zw;
 	vec2  d = wind_travel() * 0.35;
-	float n = 0.65 * noise(w * 0.3 + d) + 0.35 * noise(w * 0.8 - d * 1.3 + 7.0);
-	return smoothstep(0.6, 0.72, n) * 0.85;
+	// Separate the breaks between sprays from the smaller moving
+	// gaps within them. Both are sampled where the ray meets foliage.
+	float spray = noise(w * 0.106 + d * 0.15);
+	float n = 0.62 * noise(w * 0.32 + d) + 0.38 * noise(w * 0.78 - d * 1.3 + 7.0);
+	return smoothstep(0.53, 0.73, mix(n, spray, 0.42)) * 0.88;
 }
 
 #ifdef HAS_ROOFS
@@ -159,6 +205,25 @@ bool solid_at(vec3 Q) {
 		return true;
 	}
 #endif
+#ifdef HAS_SWAY
+	// Trees swaying: what's there is the scene's a part of a texel off
+	// (swayed(), frame.glsl).  And by a tree, the point looked at is
+	// sway_jitter aside: the rays of the texels round about then meet its
+	// edge at different times as it moves, not all as it passes the
+	// middle of a texel.
+	if (pass.z > 0.5) {    // (Only while there are any.)
+		vec3  Qj = Q + sway_along;
+		vec2  js = Qj.xy - Qj.z + sway_jitter;
+		ivec2 tj = clamp(ivec2(floor(js)), ivec2(0), ivec2(tex_size.xy) - 1);
+		if (sway_near(texelFetch(u_index, tj, 0))) {
+			sp = swayed(u_index, js);
+			Q  = Qj;
+		} else if (tj != ivec2(sp) && sway_near(texelFetch(u_index, ivec2(sp), 0))) {
+			sp = vec2(tj) + fract(js);    // (Beside the tree there: what stands still.)
+			Q  = Qj;
+		}
+	}
+#endif
 	vec4 g = texelFetch(u_gbuf, ivec2(sp), 0);
 #ifdef HAS_ROOFS
 	if (raised_land && (flags_of(g) & GROUND) != 0) {
@@ -169,6 +234,9 @@ bool solid_at(vec3 Q) {
 		return false;
 	}
 	int m       = material_of(g);
+	if (trace_from_land && (m == MAT_STONE || m == MAT_SNOW) && (flags_of(g) & (BARE | GROUND | ACTOR | FACE_MASK)) == BARE) {
+		return false;
+	}
 	hit_foliage = m == MAT_FOREST || m == MAT_ORGANIC;    // (Not MAT_STONE: rock is solid.)
 #ifdef HAS_NBUF
 	// (Nor palms and cacti, glow kind 12: their shadows fall whole.)
@@ -356,6 +424,11 @@ float trace(vec3 P, vec3 dir, float dist, vec4 skip_xy, vec2 skip_z) {
 #endif
 	trace_off_view = true;
 	trace_from     = P;
+#ifdef HAS_SWAY
+	const vec2 spot = sway_jitter;
+	sway_along      = dir * (stepd * spot.x);
+	sway_jitter     = vec2(0.0);
+#endif
 	// (Through leaves, only what gets through the gaps where it first meets
 	// them; it goes on, as a trunk or a wall beyond still stops it.)
 	float through = 1.0;
@@ -389,13 +462,108 @@ float trace(vec3 P, vec3 dir, float dist, vec4 skip_xy, vec2 skip_z) {
 				}
 			}
 			trace_off_view = false;
+#ifdef HAS_SWAY
+			sway_jitter = spot;
+			sway_along  = vec3(0.0);
+#endif
 			return 0.0;
 		}
 	}
 	trace_off_view = false;
+#ifdef HAS_SWAY
+	sway_jitter = spot;
+	sway_along  = vec3(0.0);
+#endif
 	return through * figures_visibility(P, dir, dist) * carpets_visibility(P, dir, dist);
 }
 
 float trace(vec3 P, vec3 dir, float dist) {
 	return trace(P, dir, dist, vec4(0.0, 0.0, -1.0, -1.0), vec2(0.0));
 }
+
+#ifdef HAS_SUN_WINDOWS
+// Follow a sun ray from a surface or a floating mote to the inside face
+// of the window. All tests are in world units, including the lead strips.
+vec3 window_sun(vec3 P, vec3 L, bool scatter) {
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < int(window_info.x); ++i) {
+		vec4 A = sun_windows[5 * i];
+		vec4 B = sun_windows[5 * i + 1];
+		float facing = dot(L.xy, B.xy);
+		float t = dot(A.xy - P.xy, B.xy) / max(facing, 0.001);
+		vec3 origin = P;
+		float path = 1.0;
+		if (scatter) {
+			// A screen ray goes up (1,1,1) from the visible surface.
+			// Clip it to the four sides of the shaft and the glass, then
+			// sample visibility at the midpoint of the lit interval.
+			float dt = -(B.x + B.y) / max(facing, 0.001);
+			vec3 hit = P + L * t - A.xyz;
+			vec3 rate = 1.0 + L * dt;
+			vec3 slope = vec3(dot(rate.xy, abs(B.yx)), rate.z, dt);
+			slope = mix(slope, vec3(0.0001), lessThan(abs(slope), vec3(0.0001)));
+			vec3 start = vec3(dot(hit.xy, abs(B.yx)), hit.z, t);
+			vec3 a = (vec3(-A.w, 0.0, 0.0) - start) / slope;
+			vec3 b = (vec3(A.w, B.z, 100.0) - start) / slope;
+			vec3 lo = min(a, b), hi = max(a, b);
+			float enter = max(0.0, max(lo.x, max(lo.y, lo.z)));
+			float leave = min(A.z + B.z - P.z, min(hi.x, min(hi.y, hi.z)));
+			if (leave <= enter) {
+				continue;
+			}
+			float middle = 0.5 * (enter + leave);
+			origin += middle;
+			t += middle * dt;
+			path = 1.0 - exp(-0.08 * (leave - enter));
+		}
+		if (facing <= 0.0 || t <= 0.0 || t > 144.0) {
+			continue;
+		}
+		vec3 hit = origin + L * t - A.xyz;
+		float x = dot(hit.xy, abs(B.yx));
+		float y = hit.z - 0.5 * B.z;
+		float edge = min(A.w - abs(x), 0.5 * B.z - abs(y));
+		float penumbra = 0.50 + 0.026 * t;
+		if (edge < -penumbra) {
+			continue;
+		}
+
+		// Shadows from furniture and interior walls. Stop short of the
+		// window's own solid box. Only march inside the projected patch.
+		float pass = smoothstep(-penumbra, penumbra, edge);
+		int steps = int(clamp(ceil(t / 3.0), 2.0, 32.0));
+		trace_from = origin;
+		for (int k = 1; k < steps; ++k) {
+			vec3 Q = origin + L * (max(t - 1.0, 0.0) * float(k) / float(steps));
+			ivec2 q = ivec2(floor(Q.xy - Q.z));
+			bool on = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(tex_size.xy)));
+			if (on ? solid_in(texelFetch(u_gbuf, q, 0), Q) : solid_off_view(Q)) {
+				pass = 0.0;
+				break;
+			}
+		}
+		if (pass <= 0.0) {
+			continue;
+		}
+
+		// The same three bands of glass sampled from the original art
+		// colour the panes and the dust. Soften the bars farther away.
+		float bar = abs(x) - A.w / 3.0;
+		float lead = min(abs(bar), abs(y));
+		float frame = 1.0 - 0.92 * (1.0 - smoothstep(0.34, 1.0 + penumbra, lead)) / (1.0 + 0.012 * t);
+		vec3 left = sun_windows[5 * i + 2].rgb;
+		vec3 mid = sun_windows[5 * i + 3].rgb;
+		vec3 right = sun_windows[5 * i + 4].rgb;
+		float blur = (scatter ? 3.5 : 1.4) * penumbra;
+		vec3 tint = mix(mid, x < 0.0 ? left : right, smoothstep(-blur, blur, bar));
+		// Adjacent panes mix in the air. Let some of that colour into
+		// the projected pattern too, especially far from the glass.
+		vec3 mean = (left + mid + right) / 3.0;
+		tint = mix(tint, mean, scatter ? 0.58 : 0.12 + 0.20 * smoothstep(8.0, 72.0, t));
+		float energy = pass * path * B.w * (1.0 - smoothstep(72.0, 144.0, t));
+		sum += mix(vec3(1.0), tint, 0.84) * energy * (scatter ? 1.0 : frame);
+	}
+	float sky_pass = (1.0 - smoothstep(0.0, 0.65, max(weather.x, weather.y))) * (1.0 - winter.w);
+	return min(sum, vec3(1.0)) * sun_color.rgb * sky_pass;
+}
+#endif

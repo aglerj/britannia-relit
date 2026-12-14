@@ -139,6 +139,11 @@ Dragging_info::Dragging_info(
 		}
 		// Get coord. where painted.
 		gwin->get_shape_location(to_drag, paintx, painty);
+		// Drag overlays follow the unwarped cursor. Preserve the grab offset.
+		int sx = x, sy = y;
+		gwin->world_pixel(sx, sy);
+		paintx += x - sx;
+		painty += y - sy;
 		old_pos  = to_drag->get_tile();
 		old_foot = to_drag->get_footprint();
 	}
@@ -621,7 +626,7 @@ bool Dragging_info::drop_on_gump(
  */
 
 static bool Is_inaccessible(Game_window* gwin, Game_object* obj, int x, int y) {
-	Game_object* block = gwin->find_object(x, y);
+	Game_object* block = gwin->find_world_object(x, y);
 	return block && block != obj && !block->is_dragable();
 }
 
@@ -855,11 +860,9 @@ void Game_window::stop_dragging() {
 int Game_window::drop_at_lift(
 		Game_object* to_drop, int x, int y,    // Pixel coord. in window.
 		int at_lift) {
-	x += at_lift * 4 - 1;    // Take lift into account, round.
-	y += at_lift * 4 - 1;
 	int tx;
 	int ty;
-	ground_tile_at(x, y, tx, ty);    // (On raised land too.)
+	ground_tile_at(x, y, tx, ty, at_lift * 4 - 1);    // (On raised land too.)
 	const int         cx    = tx / c_tiles_per_chunk;
 	const int         cy    = ty / c_tiles_per_chunk;
 	Map_chunk*        chunk = map->get_chunk(cx, cy);

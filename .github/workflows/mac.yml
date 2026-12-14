@@ -161,3 +161,4 @@ jobs:
           name: macos-${{ inputs.arch }}
           path: BritanniaRelit-macOS-${{ inputs.arch }}.dmg
           if-no-files-found: error
+          retention-days: 7

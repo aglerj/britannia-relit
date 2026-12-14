@@ -60,6 +60,8 @@ EXULTSOURCES =	\
 	respawn.h	\
 	setupscreen.cc	\
 	setupscreen.h	\
+	screencap.cc	\
+	screencap.h	\
 	sleeplapse.cc	\
 	sleeplapse.h	\
 	relit_sounds.cc	\
@@ -139,6 +141,8 @@ EXULTSOURCES =	\
 	touchui.cc	\
 	touchui.h	\
 	tiles.h		\
+	treelayer.cc	\
+	treelayer.h	\
 	tqueue.cc	\
 	tqueue.h	\
 	txtscroll.cc	\

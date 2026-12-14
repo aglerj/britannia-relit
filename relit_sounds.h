@@ -26,7 +26,7 @@
 class Actor;
 
 /*
- *  Sounds of our own for what the game never had a sound for: footsteps,
+ *  Sounds of our own: thunder, footsteps,
  *  the sleep time-lapse, the flying carpet, tactical combat's pause and slow
  *  motion, a ship under way.  Each is a few takes, <DATA>/relit_sounds/
  *  <name>_<n>.ogg (n from 0), one picked at random each time (never the
@@ -37,8 +37,8 @@ namespace Relit_sounds {
 	// Is there a take of 'name'?
 	bool have(const std::string& name);
 
-	// Play a take of 'name', volume 0-255.
-	void play(const std::string& name, int volume = 255);
+	// Play a take of 'name', volume 0-255. False if no sound started.
+	bool play(const std::string& name, int volume = 255);
 
 	// Keep 'name' playing round and round at 'volume' (0-255), starting it
 	// if it isn't; volume 0 stops it.

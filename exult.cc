@@ -47,6 +47,7 @@
 #include "combat_opts.h"
 #include "conversation.h"
 #include "relit_sounds.h"
+#include "screencap.h"
 #include "sleeplapse.h"
 #include "tactical.h"
 #include "crc.h"
@@ -74,6 +75,7 @@
 #include "party.h"
 #include "sdlrwopsistream.h"
 #include "sdlrwopsostream.h"
+#include "screenframe.h"
 #include "touchui.h"
 #include "u7drag.h"
 #include "ucmachine.h"
@@ -1082,6 +1084,9 @@ static void Init() {
 		}
 #endif
 		Game::create_game(newgame);
+		// (Its name stands below the picture in framed full screen.)
+		Screen_frame::set_game(
+				Game::get_game_type() == BLACK_GATE ? "blackgate" : Game::get_game_type() == SERPENT_ISLE ? "serpentisle" : "");
 		Audio* audio = Audio::get_ptr();
 		audio->Init_sfx();
 		MyMidiPlayer* midi = audio->get_midi();
@@ -1176,6 +1181,7 @@ static int Play() {
 		}
 	} while (quitting_time == QUIT_TIME_RESTART);
 
+	Screen_capture::shutdown();    // (Saves a video being recorded.)
 	delete gwin;
 
 	Audio::Destroy();    // Deinit the sound system.
@@ -1379,6 +1385,7 @@ static void Handle_events() {
 		shown_before = gwin->blits;
 #endif
 		Relit_sounds::update();    // A ship or the carpet under way.
+		Screen_capture::update();    // Notices; a finished video.
 		// Mouse scale factor
 		// int scale = gwin->get_fastmouse() ? 1 :
 		//              gwin->get_win()->get_scale();
@@ -2162,6 +2169,8 @@ static void Handle_event(SDL_Event& event) {
 		int   y;
 		float fx, fy;
 		SDL_GetMouseState(&fx, &fy);
+		// (As the events' positions are: from the window's to the picture's.)
+		SDL_RenderCoordinatesFromWindow(SDL_GetRenderer(gwin->get_win()->get_screen_window()), fx, fy, &fx, &fy);
 		x = int(fx);
 		y = int(fy);
 		gwin->get_win()->screen_to_game(x, y, gwin->get_fastmouse(), x, y);
@@ -2524,8 +2533,7 @@ static bool Get_click(
 					if (keybinder->IsMotionEvent(event)) {
 						break;
 					}
-					if ((c == SDLK_S) && (event.key.mod & SDL_KMOD_ALT) && (event.key.mod & SDL_KMOD_CTRL)) {
-						make_screenshot(true);
+					if (keybinder->HandleCaptureEvent(event)) {    // Screenshot, video.
 						break;
 					}
 					if (chr) {    // Looking for a character?
@@ -2545,6 +2553,7 @@ static bool Get_click(
 				break;
 			}
 		}
+		Screen_capture::update();
 		const bool gesture_changed = conversation && conversation->tick_gesture();
 		if (dragging || gesture_changed) {
 			gwin->paint_dirty();
@@ -2863,43 +2872,8 @@ void set_scaleval(int new_scaleval) {
 }
 
 void make_screenshot(bool silent) {
-	// TODO: Maybe some form of "My Pictures" on Windows.
-	const string     savegamepath = get_system_path("<SAVEGAME>");
-	const size_t     strsize      = savegamepath.size() + 20;
-	char*            fn           = new char[strsize];
-	bool             namefound    = false;
-	Effects_manager* eman         = gwin->get_effects();
-
-	// look for the next available exult???.pcx or .png file
-	for (int i = 0; i < 1000 && !namefound; i++) {
-		snprintf(fn, strsize, "%s/exult%03i." EXULT_IMAGE_SUFFIX, savegamepath.c_str(), i);
-		FILE* f = fopen(fn, "rb");
-		if (f) {
-			fclose(f);
-		} else {
-			namefound = true;
-		}
-	}
-
-	if (!namefound) {
-		if (!silent) {
-			eman->center_text(get_text_msg(0x740 - msg_file_start));    // "Too many screenshots"
-		}
-	} else {
-		SDL_IOStream* dst = SDL_IOFromFile(fn, "wb");
-
-		if (gwin->get_win()->screenshot(dst, false)) {
-			cout << "Screenshot saved in " << fn << endl;
-			if (!silent) {
-				eman->center_text(get_text_msg(0x741 - msg_file_start));    // "Screenshot"
-			}
-		} else {
-			if (!silent) {
-				eman->center_text(get_text_msg(0x742 - msg_file_start));    // "Screenshot failed"
-			}
-		}
-	}
-	delete[] fn;
+	// To the pictures folder, named by the time (screencap.h).
+	Screen_capture::screenshot(silent);
 }
 
 void change_gamma(bool down) {

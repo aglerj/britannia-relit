@@ -5,10 +5,11 @@
 <h1 align="center">Britannia Relit</h1>
 
 <p align="center">
-  <b>Ultima VII: The Black Gate, lit the way you remember it.</b><br>
+  <b>Ultima VII, lit the way you remember it.</b><br>
   The original 1992 pixel art, untouched, lit in true colour on the GPU, in an HD-2D style.<br>
   Shadows from the sun and both moons, a year of seasons and weather, a simulated sea,<br>
-  hills, real-time tactical combat, and a voice for everyone who speaks.
+  hills, real-time tactical combat, and a voice for everyone who speaks.<br>
+  For <b>The Black Gate</b> and, new in beta 0.2, <b>Serpent Isle</b>.
 </p>
 
 <p align="center">
@@ -24,11 +25,11 @@
   <img alt="GPU: Vulkan or Metal" src="https://img.shields.io/badge/GPU-Vulkan%20%C2%B7%20Metal-8a5a2b">
   <a href="COPYING"><img alt="Licence: GPL v2 or later" src="https://img.shields.io/badge/licence-GPL--2.0--or--later-3b6ea5"></a>
   <a href="https://github.com/exult/exult"><img alt="Built on Exult" src="https://img.shields.io/badge/built%20on-Exult-555"></a>
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-b5462f">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta%200.2-b5462f">
 </p>
 
 > [!NOTE]
-> **This is an alpha release.** It is very playable, but expect rough edges, and keep backups of your saves.
+> **This is a beta release (v0.2).** It is very playable, but expect rough edges, and keep backups of your saves.
 > It has been played and tested mostly on **Linux**. The Windows and macOS builds are made automatically and have had
 > far less testing so far, so reports from those systems are especially welcome.
 
@@ -226,7 +227,8 @@ Walks recorded straight from the game, a few minutes of play each. More on the [
 | **Water** | Sea, rivers, surf and fountains drawn from scratch; a simulated sea with breaking waves, foam, whitecaps and ship wakes ([more above](#the-sea-simulated)); puddles and wet stone after rain. |
 | **Night and caves** | Trammel and Felucca with their phases, light and shadows ([more above](#trammel-and-felucca)); dark caves lit by fire and torch, with dripping walls, crystals and still pools ([more above](#caves-and-dungeons)). |
 | **Magic** | Enchanted weapons and armour glow in their own colours, even in hand; moongates swirl, fields crackle, spells light the street ([more above](#magic)). |
-| **The world** | Hills and dunes, snow that lies and melts, creatures about the place, monsters that stay slain for a while. |
+| **The world** | Hills and dunes, trees that sway in the wind, snow that lies and melts, creatures about the place, monsters that stay slain for a while. |
+| **Serpent Isle** | The second game plays with the same light: its snowfields and sea ice, its three cities and its own seasons. |
 | **Voices** | A spoken voice for every character who speaks, some 29,000 lines, barks over people's heads and ambience under conversations ([more below](#a-voice-for-everyone-who-speaks)). |
 | **Combat** | Real-time tactical combat that pauses itself when it matters, orders for each companion, hit chances, slow motion, blows you can feel. |
 | **Feel** | Smooth walking and pixel-by-pixel scrolling, a clock and calendar in the corner, footsteps, colour looks from any `.cube` LUT and a CRT screen ([more below](#looks-and-the-crt-screen)). |
@@ -258,8 +260,8 @@ Lighting Options (**Shift+F7**).
 
 ## Getting started
 
-**You need your own copy of Ultima VII: The Black Gate.** The game's files are not included and never will be.
-The GOG release works as it is.
+**You need your own copy of Ultima VII.** The game's files are not included and never will be.
+The GOG release works as it is, and brings both The Black Gate and Serpent Isle.
 
 1. **Download** the build for your system from the [latest release](../../releases/latest):
 
@@ -269,7 +271,7 @@ The GOG release works as it is.
    | macOS (Apple Silicon or Intel) | `BritanniaRelit-macOS-*.dmg` |
    | Linux (x86_64) | `BritanniaRelit-Linux-x86_64.AppImage` |
 
-   Linux is the best-tested system; on Windows and macOS this alpha has seen less play.
+   Linux is the best-tested system; on Windows and macOS this beta has seen less play.
 
 2. **Start it, and show it your game.** No config files to edit: the first time it starts, a setup screen asks
    where your files are.
@@ -299,6 +301,8 @@ You'll need a graphics card with **Vulkan** (Windows, Linux) or **Metal** (macOS
 | **Shift+F7** | Lighting options: quality presets and a switch for every effect |
 | **F8** | Test window: jump to places, set the time, weather, season and moons |
 | **F9** | CRT screen: TV, arcade, studio monitor, off |
+| **F12** | Screenshot |
+| **Shift+F12** | Record a video, with the game's sound (needs `ffmpeg`) |
 | **Ctrl+1 … Ctrl+0** | Debug views of the renderer's buffers (the same key again goes back) |
 
 Everything else plays as in Exult.
@@ -308,7 +312,7 @@ Everything else plays as in Exult.
 While the game paints each sprite, it also records where that pixel sits in 3D and which way its surface faces,
 using each object's box from Ultima VII's own shape data. The passes that follow trace the sun, both moons and up to
 fourteen lamps through that picture, pixel by pixel, then add occlusion, water, weather, glow and the grade:
-seventeen fragment shaders on SDL 3's GPU API, Vulkan on Windows and Linux and Metal on the Mac. The original art is
+nineteen fragment shaders on SDL 3's GPU API, Vulkan on Windows and Linux and Metal on the Mac. The original art is
 never altered; only the light is new. **Ctrl+1 to Ctrl+0** let you look at each buffer in the running game.
 
 <p align="center">

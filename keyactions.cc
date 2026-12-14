@@ -57,6 +57,7 @@
 #include "palette.h"
 #include "party.h"
 #include "perf.h"
+#include "screencap.h"
 #include "ucmachine.h"
 #include "version.h"
 
@@ -221,7 +222,13 @@ void ActionCloseOrMenu(const int* params) {
 //  { ActionScreenshot, 0, "Take screenshot", normal_keys, NONE },
 void ActionScreenshot(const int* params) {
 	ignore_unused_variable_warning(params);
-	make_screenshot();
+	Screen_capture::screenshot();
+}
+
+//  { ActionRecordVideo, 0, "Start or stop recording a video", normal_keys, NONE },
+void ActionRecordVideo(const int* params) {
+	ignore_unused_variable_warning(params);
+	Screen_capture::toggle_recording();
 }
 
 //  { ActionRepaint, 0, "Repaint screen", dont_show, NONE },
@@ -280,6 +287,16 @@ void ActionCrt(const int* params) {
 										"CRT: studio monitor (aperture grille)"};
 	gwin->get_effects()->center_text(names[f.crt_kind]);
 	config->set("config/video/hd_crt", Light_frame::crt_names[f.crt_kind], true);
+	gwin->set_all_dirty();
+}
+
+//  { ActionParallax, 0, "Parallax (test)", normal_keys, NONE },
+void ActionParallax(const int* params) {
+	ignore_unused_variable_warning(params);
+	Game_window* gwin = Game_window::get_instance();
+	Light_frame& f    = Light_frame::get();
+	f.parallax        = f.parallax > 0.0f ? 0.0f : 0.003f;
+	gwin->get_effects()->center_text(f.parallax > 0.0f ? "Parallax on (test)" : "Parallax off (test)");
 	gwin->set_all_dirty();
 }
 

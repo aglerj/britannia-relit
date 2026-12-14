@@ -50,10 +50,12 @@ layout(set = 2, binding = 14) uniform sampler2D u_prints;    // Footprints in th
 layout(set = 2, binding = 15) uniform sampler2D u_ao;        // Ambient occlusion over a few tiles (ao.frag), 1 = open.
 
 #define HAS_ROOFS 1
+#define HAS_SUN_WINDOWS 1
 
 #define HAS_CEILING 1
 #include "frame.glsl"
 #define HAS_NBUF 1    // (u_nbuf, for trace.glsl.)
+#define HAS_SWAY 1    // (u_index.)
 #include "trace.glsl"
 
 
@@ -69,10 +71,16 @@ const int MAX_SHADOW_LIGHTS = 14;
 // Light i's visibility at this texel, from the upsampled passes (occ) or
 // straight from texel q; 1 past the budget.
 float light_vis(int i, vec4 occ[4]) {
+	if (i >= shadow_count()) {
+		return 1.0;
+	}
 	return i < 2 ? occ[0][2 + i] : i < 6 ? occ[1][i - 2] : i < 10 ? occ[2][i - 6] : i < MAX_SHADOW_LIGHTS ? occ[3][i - 10] : 1.0;
 }
 
 float light_vis_at(int i, ivec2 q) {
+	if (i >= shadow_count()) {
+		return 1.0;
+	}
 	return i < 2 ? texelFetch(u_occ0, q, 0)[2 + i]
 		   : i < 6 ? texelFetch(u_occ1, q, 0)[i - 2]
 		   : i < 10 ? texelFetch(u_occ2, q, 0)[i - 6]
@@ -120,7 +128,6 @@ void upsample(vec2 pos, float z, out vec4 occ[4], out float ao, out float moon2)
 	moon2      = 0.0;
 	bool  want_ao    = fx2.w > 0.0;
 	bool  want_moon2 = moon2_color.w > 0.0;
-	int   passes     = light_count() > 10 ? 4 : light_count() > 6 ? 3 : 2;
 	float wsum = 0.0;
 	for (int j = 0; j < 4; j++) {
 		ivec2 o  = ivec2(j & 1, j >> 1);
@@ -129,11 +136,13 @@ void upsample(vec2 pos, float z, out vec4 occ[4], out float ao, out float moon2)
 		float zq = texelFetch(u_gbuf, q, 0).r * 255.0;
 		float w  = wb * exp(-0.5 * abs(zq - z)) + 1e-4;
 		occ[0] += texelFetch(u_occ0, q, 0) * w;
-		occ[1] += texelFetch(u_occ1, q, 0) * w;
-		if (passes > 2) {
+		if (shadow_count() > 2) {
+			occ[1] += texelFetch(u_occ1, q, 0) * w;
+		}
+		if (shadow_count() > 6) {
 			occ[2] += texelFetch(u_occ2, q, 0) * w;
 		}
-		if (passes > 3) {
+		if (shadow_count() > 10) {
 			occ[3] += texelFetch(u_occ3, q, 0) * w;
 		}
 		if (want_ao || want_moon2) {
@@ -156,20 +165,45 @@ float diffuse(vec3 N, vec3 L, float wrap) {
 	return max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
 }
 
+/*
+ *  Bare earth, lit: rough and matt.  Its clods and grains each face their
+ *  own way and shade one another, so it gives the light back more evenly
+ *  than a smooth ball does (no bright side falling off to a black one),
+ *  and most back towards where the light came from (after Oren and Nayar,
+ *  1994; a little wrapped round, for the light let through its roughness).
+ */
+float rough_diffuse(vec3 N, vec3 L, vec3 V) {
+	const float s2 = 0.5;    // (Roughness, squared: the spread of its facets' slopes.)
+	const float A  = 1.0 - 0.5 * s2 / (s2 + 0.33);
+	const float B  = 0.45 * s2 / (s2 + 0.09);
+	float nl = dot(N, L);
+	float nv = max(dot(N, V), 0.0);
+	vec3  lp = L - N * nl;
+	vec3  vp = V - N * nv;
+	float across = dot(lp, lp) > 1e-5 && dot(vp, vp) > 1e-5 ? max(dot(normalize(lp), normalize(vp)), 0.0) : 0.0;
+	float cl = clamp(nl, 0.0, 1.0);
+	float lo = min(cl, nv);
+	float hi = max(cl, nv);
+	float st = sqrt(1.0 - lo * lo) * sqrt(1.0 - hi * hi) / max(hi, 0.1);    // sin(alpha) * tan(beta).
+	return max((nl + 0.22) / 1.22, 0.0) * (A + B * across * min(st, 2.0));
+}
+
 // Rain bursting on a hard roof at world point P, 0-1: a quick spray of
 // droplets thrown out and up, instead of ripples.
 float rain_spray(vec3 P, float t, float amount) {
 	vec2  cell = floor(P.xy / 6.0);
-	float seed = hash12(cell + 0.37);
+	float beat = t / 0.45 + hash12(cell + 0.37) * 5.0;
+	vec2 event = cell + floor(beat) * vec2(2.4, 5.9);
+	float seed = hash12(event);
 	if (seed > amount * 0.5) {
 		return 0.0;
 	}
-	float phase = fract(t / 0.45 + seed * 5.0);
+	float phase = fract(beat);
 	if (phase > 0.4) {
 		return 0.0;
 	}
 	float burst  = phase / 0.4;
-	vec2  centre = (cell + vec2(hash12(cell + 1.9), hash12(cell + 4.3))) * 6.0;
+	vec2  centre = (cell + 0.22 + 0.56 * vec2(hash12(event + 1.9), hash12(event + 4.3))) * 6.0;
 	float sum    = 0.0;
 	for (int k = 0; k < 3; k++) {
 		float a       = seed * 6.283 + float(k) * 2.094;
@@ -177,6 +211,38 @@ float rain_spray(vec3 P, float t, float amount) {
 		sum += 1.0 - smoothstep(0.15, 0.55, length(P.xy - droplet));
 	}
 	return min(sum, 1.0) * (1.0 - burst);
+}
+
+// Sunlight reflected onto the foot of a wall. Sample the ground in a
+// fan on its visible side. Use the actual palette, surface height and
+// shadow maps. Actors and anything between the wall and floor contribute
+// nothing. Keep the denominator fixed so a passing sprite can only dim it.
+vec3 ground_bounce(vec3 P, float land, int face) {
+	vec2 outwards = face == FACE_EAST ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+	vec2 across = outwards.yx;
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < 6; ++i) {
+		float offset = float(i % 3 - 1);
+		float reach = i < 3 ? 5.0 : 11.0;
+		ivec2 q = ivec2(floor(P.xy - land + reach * (outwards + 0.62 * offset * across)));
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(tex_size.xy)))) {
+			continue;
+		}
+		vec4 g = texelFetch(u_gbuf, q, 0);
+		if ((flags_of(g) & (GROUND | UNLIT | ACTOR)) != GROUND || abs(g.r * 255.0 - land) > 3.0) {
+			continue;
+		}
+		vec4 mask = texelFetch(u_mask, q, 0);
+		if (mask.r > 0.5 || sheltered(vec3(vec2(q) + 0.5 + land, land))) {
+			continue;
+		}
+		int index = int(texelFetch(u_index, q, 0).r * 255.0 + 0.5);
+		vec3 soil = to_linear(texelFetch(u_palette, ivec2(index, 0), 0).rgb);
+		soil = mix(soil, vec3(0.79, 0.83, 0.9), weather.w);
+		float lit = texelFetch(u_occ0, q, 0).r * mask.a;
+		sum += min(soil, vec3(0.7)) * lit;
+	}
+	return sum * (0.42 / 6.0) * sun_color.rgb * max(sun_dir.z, 0.0);
 }
 
 // Finish a debug view's colour for the screen.
@@ -204,6 +270,25 @@ float art_lum(ivec2 t) {
 	ivec2 size = ivec2(tex_size.xy);
 	return dot(texelFetch(u_palette, ivec2(int(texelFetch(u_index, clamp(t, ivec2(0), size - 1), 0).r * 255.0 + 0.5), 0), 0).rgb,
 			   vec3(0.299, 0.587, 0.114));
+}
+
+/*
+ *  The same in another row, d from a swaying tree's texel that stands
+ *  'off' of a texel aside (frame.glsl): where a trunk bends its rows slide
+ *  along each other, so what's over a texel is part one texel of the row
+ *  above and part the next, and it's both in that measure.  (Taken
+ *  straight above in the scene it was another texel of the art each time
+ *  a row stepped on: all along the row the relief turned over, and the
+ *  snow on the boughs came and went.)
+ */
+float art_lum_row(ivec2 texel, ivec2 d, float off) {
+	ivec2 q = texel + d;
+	float s = off - sway_of(u_index, clamp(q, ivec2(0), ivec2(tex_size.xy) - 1)).x;
+	if (s == 0.0) {
+		return art_lum(q);
+	}
+	float i = floor(s);
+	return mix(art_lum(q + ivec2(int(i), 0)), art_lum(q + ivec2(int(i) + 1, 0)), s - i);
 }
 
 /*
@@ -481,11 +566,207 @@ vec3 gold_sparkles(vec2 pos) {
 	return sum;
 }
 
+// Moss grows from the same point on the foundation in both directions:
+// up the masonry (positive distance) and out across the ground (negative).
+// Sample the foot in world space so the patches cross joins between sprites.
+vec3 foundation_moss(vec3 base, vec2 foot, vec2 art, int face, float dist, float joint, float strength) {
+	float wet = surface_wetness(foot);
+	float bed = 0.65 * noise(foot * 0.043 + 7.4) + 0.35 * noise(foot * 0.105 + 32.7);
+	float clump = noise(art * 0.24 + 14.5);
+	float fleck = hash12(art + 71.2);
+	// The east face spends more of the day in shade. Taller tongues
+	// run along recessed mortar, leaving the worn stone edges visible.
+	float damp = smoothstep(0.24, 0.73, bed + (face == FACE_EAST ? 0.075 : 0.0));
+	float reach = dist >= 0.0 ? 2.0 + 10.0 * damp : 1.0 + 4.0 * damp;
+	float edge = reach - abs(dist) + 4.2 * (clump - 0.5) + 2.4 * (fleck - 0.5) + 3.0 * (joint - 0.5);
+	float cover = smoothstep(-1.3, 1.6, edge) * smoothstep(0.09, 0.53, damp + 0.22 * (clump - 0.5));
+	if (cover <= 0.0) {
+		return base;
+	}
+	float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+	vec3 olive = mix(vec3(0.106, 0.152, 0.036), vec3(0.040, 0.103, 0.026), wet);
+	vec3 moss = olive * (0.50 + min(0.85, 3.6 * lum) + 0.54 * (clump - 0.5) + 0.45 * (fleck - 0.5));
+	// Pale tips on the outer edge, dark in the joints.
+	moss += vec3(0.083, 0.090, 0.019) * smoothstep(0.68, 0.98, fleck) * (1.0 - smoothstep(0.0, 4.0, edge));
+	return mix(base, moss, strength * cover * (0.72 + 0.24 * joint) * smoothstep(0.003, 0.034, lum));
+}
+
+// Ground meeting rock. Sample both sides of the boundary, so damp
+// crevices can pick up turf and loose scree can spill onto the grass.
+// A mountain's painted rim can stand many lifts above the grass beside it.
+vec4 verge_at(ivec2 t) {
+	const ivec2 offsets[12] = ivec2[12](
+		ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2),
+		ivec2(3, 3), ivec2(-3, 3), ivec2(3, -3), ivec2(-3, -3),
+		ivec2(8, 2), ivec2(-8, -2), ivec2(2, -8), ivec2(-2, 8));
+	vec4 near = vec4(0.0);    // Grass, earth, stone, swamp.
+	for (int k = 0; k < 12; ++k) {
+		ivec2 q = clamp(t + offsets[k], ivec2(0), ivec2(tex_size.xy) - 1);
+		vec4 other = texelFetch(u_gbuf, q, 0);
+		int flags = flags_of(other);
+		if ((flags & (UNLIT | ACTOR | FLOATING)) != 0 || coastal_of(other)) {
+			continue;
+		}
+		float weight = k < 4 ? 0.36 : k < 8 ? 0.27 : 0.17;
+		int m = material_of(other);
+		if (m == MAT_STONE) {
+			near.z += weight;
+		} else if ((flags & GROUND) != 0) {
+			if (m == MAT_GRASS) {
+				near.x += weight;
+			} else if (sandy(m) && art_lum(q) < 0.36) {
+				near.y += weight;
+			} else if (m == MAT_SWAMP) {
+				near.w += weight;
+			}
+		}
+	}
+	return min(near, vec4(1.0));
+}
+
+// The border tiles contain both green bog and bare mud in their art.
+// Count those separately, even where the material stays "swamp" all
+// the way across. Skip water, plants and walkers in the footprint.
+vec3 marsh_cover(ivec2 t, int material, vec3 albedo) {
+	const ivec2 offsets[20] = ivec2[20](
+		ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2),
+		ivec2(3, 3), ivec2(-3, 3), ivec2(3, -3), ivec2(-3, -3),
+		ivec2(6, -1), ivec2(-6, 1), ivec2(-1, -6), ivec2(1, 6),
+		ivec2(8, 2), ivec2(-8, -2), ivec2(2, -8), ivec2(-2, 8),
+		ivec2(7, -5), ivec2(-7, 5), ivec2(5, 7), ivec2(-5, -7));
+	vec3 sum = vec3(float(material == MAT_SWAMP), float(albedo.g >= albedo.r), float(material == MAT_GRASS));
+	float total = 1.0;
+	for (int k = 0; k < 20; ++k) {
+		ivec2 q = clamp(t + offsets[k], ivec2(0), ivec2(tex_size.xy) - 1);
+		int bank = int(texelFetch(u_mask, q, 0).b * 16.0 + 0.5);    // See mask.frag.
+		int ground = bank & 3;    // Zero for both open water and raised pools.
+		if (ground != 0) {
+			float w = k < 4 ? 1.0 : k < 8 ? 0.83 : k < 12 ? 0.65 : 0.42;
+			sum += w * vec3(float(ground == 3), float(bank >= 4), float(ground == 2));
+			total += w;
+		}
+	}
+	return sum / total;
+}
+
+// Shallow runnels where the turf has worn through. The land normal
+// points downhill. Stretch a fixed world pattern along it, so there is
+// no rotating texture seam where a hillside changes direction.
+float erosion(vec2 p, vec2 downhill, float dry, float grain) {
+	float grade = length(downhill);
+	if (grade < 0.045) {
+		return 0.0;
+	}
+	vec2 along = downhill / grade;
+	vec2 q = p * 0.077 + 0.38 * noise(p * 0.048 + 12.2);
+	float channel = noise(q) * 0.50 + noise(q + along * 0.47) * 0.25 + noise(q - along * 0.47) * 0.25;
+	float cut = smoothstep(0.63, 0.85, channel + 0.21 * (grain - 0.5) + 0.06 * dry);
+	return cut * smoothstep(0.045, 0.34, grade);
+}
+
+// Outward direction inside the silhouette. Look two texels out to
+// reach past the ink outline. Skip other people and higher surfaces.
+vec2 figure_edge(ivec2 t, float z) {
+	vec2 edge = vec2(0.0);
+	const ivec2 axes[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+	for (int i = 0; i < 8; ++i) {
+		ivec2 d = axes[i % 4];
+		ivec2 q = clamp(t + d * (i < 4 ? 1 : 2), ivec2(0), ivec2(tex_size.xy) - 1);
+		vec4 g = texelFetch(u_gbuf, q, 0);
+		if ((flags_of(g) & (ACTOR | UNLIT)) == 0 && g.r * 255.0 <= z + 2.0) {
+			edge += vec2(d) * (i < 4 ? 0.42 : 0.58);
+		}
+	}
+	return edge / max(1.0, length(edge));
+}
+
+float rim_weight(vec2 edge, vec3 L) {
+	vec2 key = L.xy - L.z;    // Light direction in the game's projection.
+	return max(dot(edge, key), 0.0) / max(length(key), 0.25);
+}
+
+// A little diffuse colour from the ground to either side of the boots.
+// Sample in game texels, with a fixed denominator if the floor is hidden.
+vec3 figure_bounce(ivec2 t, float height, float land) {
+	ivec2 foot = t + ivec2(clamp(height, 0.0, 14.0) + 0.5);
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < 4; ++i) {
+		ivec2 q = foot + ivec2(i % 2 == 0 ? -7 : 7, i < 2 ? 1 : 7);
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(tex_size.xy)))) {
+			continue;
+		}
+		vec4 g = texelFetch(u_gbuf, q, 0);
+		int m = material_of(g);
+		if ((flags_of(g) & (ACTOR | UNLIT | FACE_MASK)) != FACE_TOP || abs(g.r * 255.0 - land) > 4.0
+			|| ((flags_of(g) & GROUND) == 0 && m != MAT_SOLID && m != MAT_POLISHED) || m == MAT_VOID) {
+			continue;
+		}
+		int index = int(texelFetch(u_index, q, 0).r * 255.0 + 0.5);
+		vec3 soil = texelFetch(u_palette, ivec2(index, 0), 0).rgb;
+		if (m == MAT_LAVA) {
+			soil = vec3(1.0, 0.32, 0.05);
+		} else if (m == MAT_SNOW) {
+			soil = vec3(0.57, 0.79, 1.0);
+		}
+		sum += soil * soil;
+	}
+	return sum * (0.25 * mix(0.66, 0.16, smoothstep(1.0, 16.0, height)));
+}
+
+// Ground cover follows the same world tiles as the roof and height
+// maps, sampled at tile centres. Trees off screen still contribute.
+vec4 woodland_at(vec2 world) {
+	vec2 p = world / 8.0 - roofs.xy - 0.5;
+	ivec2 size = roof_size();
+	if (any(lessThan(p, vec2(0.0))) || any(greaterThanEqual(p, vec2(size - 1)))) {
+		return vec4(0.0);
+	}
+	ivec2 t = ivec2(p) + ivec2(0, 2 * size.y);
+	vec2 f = fract(p);
+	return mix(mix(texelFetch(u_roof, t, 0), texelFetch(u_roof, t + ivec2(1, 0), 0), f.x),
+			   mix(texelFetch(u_roof, t + ivec2(0, 1), 0), texelFetch(u_roof, t + ivec2(1), 0), f.x), f.y);
+}
+
+vec3 forest_floor(vec3 base, vec2 world, vec4 wood) {
+	vec2 p = floor(world);
+	float patchiness = 0.7 * noise(p * 0.14) + 0.3 * noise(p * 0.47);
+	float moss = smoothstep(0.35, 0.82, wood.r * 0.67 + patchiness * 0.58);
+	float damp = surface_wetness(world);
+	float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+	vec3 mat = mix(vec3(0.55, 0.74, 0.22), vec3(0.22, 0.58, 0.19), damp);
+	base = mix(base, mat * lum, moss * (0.52 + 0.36 * damp));
+	// Single pixels and pairs in the sprite grid, in drifts at the
+	// trunk. Autumn trees lend the litter their own palette.
+	vec2 cell = floor(p / 4.0);
+	float seed = hash12(cell + 17.1);
+	vec2 offset = floor(3.0 * vec2(hash12(cell), hash12(cell + 1.7)));
+	vec2 d = p - cell * 4.0 - offset;
+	float fall = smoothstep(0.04, 0.68, wood.r) * (1.0 - 0.38 * day_info.w);
+	bool pair = seed < 0.23 && d == vec2(1.0, step(0.5, offset.y));
+	if (seed < fall && (d == vec2(0.0) || pair)) {
+		vec3 leaf = vec3(wood.ba / max(wood.r, 0.01), 0.032);
+		base = mix(base, leaf * (0.48 + 0.54 * patchiness), 0.81);
+	}
+	return base;
+}
+
 void main() {
 	vec2  size   = tex_size.xy;
 	vec2  pos    = v_uv * size;
 	ivec2 texel  = ivec2(floor(pos));
-	int   index  = int(texelFetch(u_index, texel, 0).r * 255.0 + 0.5);
+	// Trees swaying: the scene's texel drawn here is a part of a texel
+	// off (swayed(), frame.glsl).  From here on 'pos' is where that is in
+	// the scene, for all that's looked up there; 'lean' is how far off
+	// that the pixel really is.
+	vec2 lean = pos;
+	pos       = swayed(u_index, pos);
+	texel     = ivec2(floor(pos));
+	lean -= pos;
+	vec4  scene  = texelFetch(u_index, texel, 0);
+	int   index  = int(scene.r * 255.0 + 0.5);
+	// (A swaying tree's own texel, and how far aside it stands.)
+	bool  tree_own = pass.z > 0.5 && scene.g > 0.5;
+	float tree_off = tree_own ? sway_decode(int(scene.g * 255.0 + 0.5)) : 0.0;
 	vec3  albedo = texelFetch(u_palette, ivec2(index, 0), 0).rgb;
 
 	int view = int(tex_size.w + 0.5);
@@ -501,6 +782,11 @@ void main() {
 	bool unlit = (flags & UNLIT) != 0;
 	vec3 N     = normal_of(nrm);
 	vec3 glow  = emission(albedo, nrm, unlit, pos);
+	if (material_of(g) == MAT_LAVA && !unlit && (view == VIEW_LIT || view == VIEW_GLOW)) {
+		vec3 melt = magma(pos + env2.zw + g.r * 255.0, tex_size.z, albedo);
+		o_color = view == VIEW_GLOW ? show(to_srgb(tonemap(melt))) : vec4(melt, 1.0);
+		return;
+	}
 	if (view == VIEW_HEIGHT) {
 		o_color = unlit ? show(vec3(0.3, 0.0, 0.3)) : show(vec3(g.r * 255.0 / 80.0));
 		return;
@@ -533,9 +819,13 @@ void main() {
 		return;
 	}
 	// World position.  Light uses the exact sub-pixel position so its falloff
-	// is smooth.
+	// is smooth.  (Where the pixel is, not where a swaying tree's texel
+	// was looked up: by that, all that's patterned on the world, the
+	// gusts' waves over a crown and its leaves' flutter, rode along with
+	// the tree for half a texel and sprang back a whole one each time the
+	// tree stepped on to the next: the crowns of a wood flickered.)
 	float z = g.r * 255.0;
-	vec3  P = vec3(pos.x + z, pos.y + z, z);
+	vec3  P = vec3(pos.x + lean.x + z, pos.y + lean.y + z, z);
 	// The land here (terrain.h), and how far above it this surface is: what
 	// lies on the ground is told by that, not by its height in the world.
 	float land = land_under(g, texel);
@@ -563,11 +853,15 @@ void main() {
 		return;
 	}
 	int   material = material_of(g);
+	// The sheet also carries perched birds. Only its trees and brush
+	// should pick up the foliage treatment.
+	bool crown = material == MAT_FOREST || (tree_own && (flags & ACTOR) == 0);
 	if (view == VIEW_MATERIAL) {
-		const vec3 mc[13] = vec3[13](vec3(0.6), vec3(0.2, 0.8, 0.2), vec3(0.8, 0.3, 0.2), vec3(1.0, 0.8, 0.6),
+		const vec3 mc[16] = vec3[16](vec3(0.6), vec3(0.2, 0.8, 0.2), vec3(0.8, 0.3, 0.2), vec3(1.0, 0.8, 0.6),
 				vec3(0.1, 0.3, 1.0), vec3(0.3, 0.4, 0.1), vec3(0.0, 0.5, 0.2), vec3(0.6, 1.0, 0.0),
-				vec3(1.0, 0.9, 0.3), vec3(0.2, 0.0, 0.3), vec3(0.9, 0.2, 0.9), vec3(0.2, 0.8, 0.85), vec3(0.85, 0.5, 0.15));
-		vec3 c = mc[clamp(material, 0, 12)] * ((flags & GROUND) != 0 ? 0.6 : 1.0);
+				vec3(1.0, 0.9, 0.3), vec3(0.2, 0.0, 0.3), vec3(0.9, 0.2, 0.9), vec3(0.2, 0.8, 0.85), vec3(0.85, 0.5, 0.15),
+				vec3(0.65, 0.46, 0.38), vec3(0.95, 0.95, 1.0), vec3(1.0, 0.12, 0.02));
+		vec3 c = mc[material] * ((flags & GROUND) != 0 ? 0.6 : 1.0);
 		o_color = show(c * (0.6 + 0.4 * dot(albedo, vec3(0.33))));
 		return;
 	}
@@ -580,13 +874,27 @@ void main() {
 		return;
 	}
 	float tossed   = 0.0;    // How much the wind's turning leaves over, 0-1.
+	float dry      = 0.0;
 	float meadow   = -1.0;   // On grass: lush (0) to dry (1).
+	float sheen_g  = 0.0;    // On grass: the wind showing the blades' paler sides, 0-1.
 	if (material == MAT_GRASS && above_terrain(g, texel) < 3.0) {
 		// Grassland is lusher in some places and drier in others, so the
 		// tiles' repeating pattern doesn't show.  (It also rose and dipped,
 		// tilting the light: with the sun low, that laid broad dark bands
-		// over the grass.)
-		meadow = smoothstep(0.3, 0.72, fbm(Pw.xy * 0.008 + 7.3) * 0.75 + noise(Pw.xy * 0.05) * 0.35);
+		// over the grass.)  On the hills, as the land lies: drier on the
+		// crests and the slopes facing south, lusher in the hollows.
+		dry = land_dryness(P.xy);
+		meadow    = smoothstep(0.3, 0.72, fbm(Pw.xy * 0.008 + 7.3) * 0.75 + noise(Pw.xy * 0.05) * 0.35);
+		meadow    = clamp(mix(meadow, 0.5 + 0.6 * dry, 0.55 * min(abs(dry) * 2.0, 1.0)), 0.0, 1.0);
+		// The wind through it: gusts rolling over the hills in bands where
+		// the blades bend over and show their paler sides (most on the open
+		// crests, least down in the hollows).
+		if (fx_wind()) {
+			float gust = smoothstep(0.38, 0.62, fbm(Pw.xy * 0.02 - wind_travel() * 0.06));
+			float wave = grass_wave(Pw.xy, terrain_held(P.xy), tex_size.z);
+			sheen_g    = smoothstep(0.55, 1.0, wave) * (0.3 + 0.7 * gust) * clamp(1.0 + 0.6 * dry, 0.5, 1.5)
+					  * (1.0 + 0.6 * winter.x);
+		}
 	}
 	vec3 N_still = N;    // (Without the wind's tossing: where snow lies on the leaves.)
 	if (material == MAT_FOREST && fx_wind()) {
@@ -602,6 +910,13 @@ void main() {
 		tossed        = (0.5 + 0.5 * wave) * (0.25 + 0.75 * gust);
 		N.xy += (Wd * tossed * 0.5 + vec2(-Wd.y, Wd.x) * flutter * 0.6 * (0.3 + 0.7 * gust)) * (1.0 + 0.7 * winter.x);    // (Harder in a gale.)
 		N = normalize(N);
+	}
+	// The relief of individual palette specks overwhelms the smoother
+	// faces of a dune. Preserve the art on stones and at the desert edge.
+	float desert = 0.0;
+	if (fx_detail() && material == MAT_SAND && env.x < 0.5 && (flags & (GROUND | ACTOR | UNLIT)) == GROUND
+		&& zl < 3.0 && !under_roof(P)) {
+		desert = desert_cover(P.xy);
 	}
 	// Relief, from the art: brighter is higher (the tops of stones, tiles,
 	// planks), darker lower (the joints), so the light picks out each stone:
@@ -621,12 +936,12 @@ void main() {
 			ivec2 q  = texel + ivec2(kk == 0 ? r : kk == 1 ? -r : 0, kk == 2 ? r : kk == 3 ? -r : 0);
 			vec4  gq = texelFetch(u_gbuf, clamp(q, ivec2(0), ivec2(size) - 1), 0);
 			bool  same = abs(gq.r * 255.0 - z) < 2.5 && material_of(gq) == material && (flags_of(gq) & UNLIT) == 0;
-			g[k]       = same ? art_lum(q) : h0;
+			g[k]       = !same ? h0 : tree_own && kk >= 2 ? art_lum_row(texel, q - texel, tree_off) : art_lum(q);
 		}
 		bool  paving = (flags & GROUND) != 0 && material == MAT_SOLID;
-		float k_     = material == MAT_FOREST || rounded_mat(material) ? 1.2 : paving ? 1.4 : 2.4;
+		float k_     = crown ? 0.70 : rounded_mat(material) ? 1.2 : paving ? 1.4 : 2.4;
 		vec2  grad   = vec2(g[0] - g[1] + 0.5 * (g[4] - g[5]), g[2] - g[3] + 0.5 * (g[6] - g[7])) * 0.5;
-		grad         = clamp(grad * k_, vec2(-1.0), vec2(1.0));
+		grad         = clamp(grad * k_, vec2(-1.0), vec2(1.0)) * (1.0 - 0.84 * desert);
 		int   face = flags & FACE_MASK;
 		if (face == FACE_TOP) {
 			N.xy -= grad;
@@ -724,9 +1039,40 @@ void main() {
 	// in hollows.  The persistent wetness dries away after the rain;
 	// snow settles over it on what faces up.
 	vec3  base    = to_linear(albedo);
+	// Snow that's in the art (Serpent Isle's north).
+	float field_snow = field_snow_of(material);
 	base          = mix(base, base * vec3(1.2, 1.28, 1.12) + vec3(0.008), tossed * 0.6);    // Undersides.
+	float foliage = 0.0;
+	float cluster = 0.0;
+	if (crown && fx_detail() && env.x < 0.5) {
+		// Shape the green ramps in groups of leaves. Cool the shadow
+		// colours and keep a warmer yellow-green on the outer sprays.
+		float green = albedo.g - max(albedo.r, albedo.b);
+		foliage = smoothstep(0.015, 0.19, green);
+		vec2 art = pos + lean + env2.zw;
+		cluster = smoothstep(0.26, 0.74, 0.72 * noise(art * 0.079) + 0.28 * noise(art * 0.25));
+		float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+		vec3 tint = mix(vec3(0.30, 0.81, 0.44), vec3(0.76, 1.04, 0.28), cluster);
+		float pure = smoothstep(0.14, 0.52, green);
+		base = mix(base, tint * (lum * (0.89 - 0.27 * pure) + 0.007), foliage * (0.42 + 0.47 * pure));
+		// Red crowns and pale limbs also have bright one-pixel flecks.
+		base *= 1.0 - (0.34 - 0.15 * cluster) * smoothstep(0.30, 0.88, lum);
+	}
 	if (meadow >= 0.0) {
-		base *= mix(vec3(0.84, 0.92, 0.82), vec3(1.06, 1.02, 0.86), meadow);
+		// Keep the grain of the art. Let the larger patches carry the
+		// contrast instead of making every light blade chartreuse.
+		float dry_grass = meadow * (1.0 - 0.68 * surface_wetness(Pw.xy));
+		float straw = smoothstep(0.38, 0.95, dry_grass + 0.25 * (1.0 - day_info.w));
+		base *= mix(vec3(0.74, 0.88, 0.98), vec3(1.14, 0.96, 0.86), dry_grass);
+		if (fx_detail() && albedo.g > albedo.r && albedo.g > albedo.b * 1.2) {
+			float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+			base = mix(base, lum * vec3(1.32, 0.94, 0.32), 0.52 * straw);
+			// Tame the brightest specks in open sun, leaving the
+			// darker pattern of the original tiles in place.
+			base = mix(base, vec3(lum), 0.11);
+			base *= 1.0 - 0.22 * smoothstep(0.065, 0.30, lum);
+		}
+		base *= mix(vec3(1.0), vec3(1.13, 1.14, 1.03), sheen_g);    // (The blades' paler sides.)
 	}
 	// (The land's own slopes, lit steeper than they are, still hold snow and
 	// rain as level ground does: terrain.h.)
@@ -735,6 +1081,147 @@ void main() {
 	bool  soft    = rounded_mat(material) || material == MAT_FOREST || material == MAT_PERSON;
 	bool  roof    = material == MAT_ROOF;
 	bool  ground  = !soft && !roof && up > 0.9;    // Ground, floors, flat tops.
+	// Bare earth (a dirt road, a ploughed field): sand's material, told from
+	// sand by the art, dark where sand's pale (over a few texels, so a pale
+	// pebble in it is still earth).  Lit as a ball of one smooth stuff it
+	// looked polished: a hill's side glowing, falling off to black.  It's
+	// rough and matt (rough_diffuse, above), lumpy, and never one colour.
+	float earth = 0.0;
+	if (sandy(material) && on_land && !water) {
+		float l5 = 0.2 * (art_lum(texel) + art_lum(texel + ivec2(3, 0)) + art_lum(texel - ivec2(3, 0)) + art_lum(texel + ivec2(0, 3))
+						  + art_lum(texel - ivec2(0, 3)));
+		earth    = 1.0 - smoothstep(0.28, 0.38, l5);
+	}
+	if (desert > 0.0) {
+		// Fixed wind ripples. The spacing changes across a drift, and
+		// ripples die out where another set branches off.
+		vec2 axis = normalize(wind());
+		vec2 q = vec2(dot(Pw.xy, axis), dot(Pw.xy, vec2(-axis.y, axis.x)));
+		float bank = noise(q * vec2(0.024, 0.038));
+		float drift = fbm(q * vec2(0.012, 0.024) + 13.0);
+		float branch = noise(q * vec2(0.055, 0.084));
+		float phase = q.x * 1.08 + 9.0 * bank + 4.3 * branch + 6.0 * drift;
+		float ripple = sin(phase) + 0.24 * sin(phase * 2.0 + 0.7);
+		float ridged = smoothstep(0.31, 0.61, drift) * smoothstep(0.07, 0.42, branch)
+					   * (1.0 - 0.72 * surface_wetness(Pw.xy));
+		float sand = desert * (1.0 - earth);
+		vec3 ochre = mix(vec3(0.262, 0.139, 0.069), vec3(0.447, 0.270, 0.141), drift);
+		base = mix(base, ochre, 0.64 * sand);
+		base *= 1.0 + sand * (0.13 * (bank - 0.5) + 0.056 * ridged * ripple);
+		N = normalize(N + vec3(axis * (0.097 * cos(phase) * ridged * sand), 0.0));
+		relief *= 1.0 - 0.78 * sand;
+	}
+	if (earth > 0.0 && fx_detail()) {
+		// Its colour: drier and dustier here (paler, greyer), damper there
+		// (darker, richer), changing slowly along a road; mottled; and a
+		// grain, texel by texel.
+		float lum_  = dot(base, vec3(0.2126, 0.7152, 0.0722));
+		float dry_  = smoothstep(0.3, 0.72, fbm(Pw.xy * 0.012 + 41.0));
+		vec3  dusty = mix(vec3(lum_), base, 0.76) * vec3(1.2, 1.08, 0.95) * 1.1;
+		vec3  dampc = mix(vec3(lum_), base, 0.95) * vec3(0.83, 0.77, 0.74);
+		vec3  soil  = mix(dampc, dusty, dry_);
+		soil *= mix(0.86, 1.1, smoothstep(0.25, 0.75, fbm(Pw.xy * 0.045 + 13.0)));
+		soil *= mix(0.93, 1.07, hash12(floor(Pw.xy) + 4.2));
+		base = mix(base, soil, earth);
+		// Its lumps: clods a few texels across, and a finer roughness, each
+		// turned its own way (with the art's own relief, above).
+		vec2 q  = Pw.xy;
+		vec2 dn = vec2(noise((q + vec2(1.0, 0.0)) * 0.17 + 7.0) - noise((q - vec2(1.0, 0.0)) * 0.17 + 7.0),
+					   noise((q + vec2(0.0, 1.0)) * 0.17 + 7.0) - noise((q - vec2(0.0, 1.0)) * 0.17 + 7.0)) * 2.2
+				  + vec2(noise((q + vec2(1.0, 0.0)) * 0.47 + 29.0) - noise((q - vec2(1.0, 0.0)) * 0.47 + 29.0),
+						 noise((q + vec2(0.0, 1.0)) * 0.47 + 29.0) - noise((q - vec2(0.0, 1.0)) * 0.47 + 29.0)) * 0.9;
+		N       = normalize(N - vec3(dn * earth, 0.0));
+		N_still = normalize(N_still - vec3(dn * earth, 0.0));
+	}
+	// The alpha channel carries the amount of grass left at each root
+	// through water.frag to air.frag. The colours and blades wear away
+	// together, without having to reconstruct the verge for each blade.
+	float turf = 1.0;
+	bool meadow_floor = on_land && meadow >= 0.0;
+	bool loose_soil = on_land && earth > 0.5 && material == MAT_SAND;
+	bool bog = material == MAT_SWAMP && !water;
+	bool bank_detail = sky_extra.y > 0.5 && (meadow_floor || loose_soil || (bog && on_land));
+	float marsh = float(bog);
+	if (fx_detail() && env.x < 0.5 && weather.w < 0.7 && (meadow_floor || loose_soil || material == MAT_STONE || bank_detail)
+		&& (flags & (ACTOR | FLOATING)) == 0 && !coastal_of(g) && !under_roof(P)) {
+		vec4 near = bog ? vec4(0.0) : verge_at(texel);
+		float bare = 1.0 - smoothstep(0.15, 0.7, weather.w);
+		float wet_ground = surface_wetness(Pw.xy);
+		float summer = day_info.w;    // High summer sun, low winter sun.
+		// Follow the original pixels across the faces of an outcrop.
+		vec2 art = floor(Pw.xy - Pw.z);
+		float fleck = noise(art * 0.29 + 15.0);
+		float patchiness = noise(art * 0.061 + 4.7) * 0.68 + fleck * 0.32;
+		float fringe = smoothstep(0.23, 0.70, patchiness);
+		float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+		if (material == MAT_STONE) {
+			// Deep green in damp seams, grey olive on the exposed tips.
+			// Keep the snow caps, high ridges and the dark ink outlines.
+			float green = smoothstep(0.04, 0.19, albedo.g - albedo.b) * smoothstep(-0.06, 0.025, albedo.g - albedo.r);
+			float recess = 1.0 - smoothstep(-0.15, 0.09, relief);
+			float shade = 1.0 - smoothstep(0.52, 0.98, contact);
+			float damp = clamp(0.23 + 0.48 * wet_ground + 0.24 * shade - 0.20 * N_still.y, 0.0, 1.0);
+			float foot = min(near.x + 0.42 * near.y, 1.0);
+			float moss = foot * (0.25 + 0.75 * fringe) * (0.51 + 0.49 * recess) * (0.8 + damp);
+			// Water collects in fissures beyond the grass line, leaving
+			// streaks of darker stone and isolated cushions of moss.
+			float seam = smoothstep(0.42, 0.78, patchiness) * recess;
+			moss = max(moss, seam * (0.25 + 0.60 * damp));
+			float cover = bare * (1.0 - peak_snow_of(material, flags, albedo));
+			vec3 lichen = mix(vec3(0.42, 0.54, 0.19), vec3(0.16, 0.37, 0.12), damp);
+			base = mix(base, lum * lichen, cover * max(green, min(0.92, moss)));
+			base *= 1.0 - cover * (foot * (0.12 + 0.21 * fringe) + 0.21 * seam);
+		} else if (meadow_floor && albedo.g > albedo.r && albedo.g > albedo.b * 1.2) {
+			float damp = clamp(0.32 - 0.54 * dry + 0.54 * wet_ground - 0.14 * summer, 0.0, 1.0);
+			float cut = erosion(Pw.xy, N_still.xy, dry, fleck);
+			float soil = max(near.y * fringe * 0.76, cut * (0.67 + 0.12 * summer));
+			float scree = near.z * smoothstep(0.16, 0.68, patchiness + 0.15 * dry);
+			float moss = damp * max(near.z, 0.68 * (1.0 - meadow)) * fringe;
+			// Cooler gravel and warmer exposed earth, with the original
+			// luminance variation left in both.
+			vec3 clay = mix(vec3(1.32, 0.69, 0.28), vec3(0.66, 0.37, 0.20), damp);
+			vec3 gravel = mix(vec3(0.76, 0.70, 0.56), vec3(0.56, 0.59, 0.57), damp);
+			base = mix(base, lum * clay, bare * soil);
+			base = mix(base, lum * gravel, bare * scree * 0.84);
+			base = mix(base, lum * vec3(0.40, 0.72, 0.22), bare * moss * 0.78);
+			turf -= bare * min(1.0, 1.18 * max(soil, scree) + 0.48 * moss);
+			earth = bare * soil;
+		} else if (loose_soil) {
+			float moss = near.x * (0.44 + 0.36 * wet_ground) * fringe;
+			base = mix(base, lum * vec3(0.72, 0.93, 0.34), bare * moss);
+			base = mix(base, lum * vec3(0.89, 0.78, 0.62), bare * near.z * fringe * 0.62);
+		}
+		if (bank_detail && (bog || near.w > 0.0)) {
+			vec3 cover = marsh_cover(texel, material, albedo);
+			// A broken margin of peat and moss follows the painted bank.
+			// Use the same world pattern on either side of the join.
+			float edge = max(cover.x * (1.0 - cover.x), min(1.0, 4.0 * cover.x) * cover.y * (1.0 - cover.y));
+			float grain = hash12(art + 13.5);
+			float clump = 0.54 * noise(art * 0.095 + 8.3) + 0.30 * fleck + 0.16 * grain;
+			float blend = bare * smoothstep(0.02, 0.19, edge * (0.65 + 0.70 * grain));
+			float growth = cover.y + 0.32 * cover.z + 1.72 * (clump - 0.5);
+			float moss = smoothstep(0.34, 0.66, growth);
+			vec3 peat = mix(vec3(0.077, 0.027, 0.008), vec3(0.058, 0.029, 0.009), cover.x);
+			vec3 sedge = mix(vec3(0.213, 0.29, 0.069), vec3(0.114, 0.169, 0.028), cover.z);
+			// Small clusters, with a bright tip and broken soil showing
+			// between them. Keep the texture on the game's pixel grid.
+			float tip = smoothstep(0.80, 0.97, grain);
+			vec3 bank = mix(peat, sedge, moss) * (0.32 + 0.62 * fleck + 0.51 * grain + 0.73 * tip);
+			base = mix(base, bank, blend * 0.90);
+			marsh = mix(marsh, smoothstep(0.0, 0.95, cover.x + 0.47 * (clump - 0.5)), blend);
+			turf *= 1.0 - blend * (1.0 - 0.58 * moss);
+			earth = mix(earth, 0.8 - 0.52 * moss, blend);
+		}
+	}
+	vec4 wood = vec4(0.0);
+	if (fx_detail() && env.x < 0.5 && (meadow_floor || loose_soil || material == MAT_PERSON)
+		&& !under_roof(P) && !water && !coastal_of(g)) {
+		wood = woodland_at(Pw.xy);
+		if (wood.r > 0.01 && material != MAT_PERSON && (flags & (ACTOR | FLOATING)) == 0) {
+			base = forest_floor(base, Pw.xy, wood);
+			turf *= 1.0 - 0.83 * wood.r;
+		}
+	}
 	if (fx_detail() && ground && !water && zl < 3.0 && material == MAT_SOLID && !under_roof(P)) {
 		// Paving out in the open, lived on: shades that change slowly over
 		// a street, warmer and cooler, so its tiles don't repeat; grime
@@ -765,14 +1252,83 @@ void main() {
 			base = to_linear(c) * mix(0.75, 1.05, hash12(cell + 9.9));
 		}
 	}
+	float tile_glaze = 1.0;
 	if (fx_detail() && roof) {
 		// Roofs weathered: shades that change slowly over a roof, and moss
 		// in patches, most on the side away from the sun.
 		float lum   = dot(base, vec3(0.2126, 0.7152, 0.0722));
 		base *= mix(0.86, 1.08, fbm(Pw.xy * 0.008 + 21.0));
-		float north = smoothstep(0.05, -0.45, N.y);
+		float north = 1.0 - smoothstep(-0.45, 0.05, N.y);
 		float moss  = smoothstep(0.45, 0.72, fbm(Pw.xy * 0.03 + 31.0)) * (0.45 + 0.55 * north);
 		base        = mix(base, vec3(lum) * vec3(0.55, 0.74, 0.36), 0.55 * moss);
+		// Different batches of fired clay have aged differently. Keep
+		// the variation on the painted ridges and out of the mortar.
+		vec2 art = floor(Pw.xy - Pw.z);
+		float wear = noise(art * 0.045 + 15.1);
+		float grain = noise(art * 0.19 + 3.8);
+		float clay = smoothstep(0.04, 0.25, albedo.r - albedo.b);
+		float ridges = smoothstep(-0.16, 0.23, relief);
+		float patina = smoothstep(0.13, 0.87, mix(wear, grain, 0.32));
+		base *= mix(vec3(1.0), mix(vec3(0.55, 0.67, 0.86), vec3(1.09, 1.06, 0.92), patina),
+					clay * (0.55 + 0.45 * ridges));
+		tile_glaze = (0.12 + 0.88 * smoothstep(0.26, 0.79, patina)) * (1.0 - 0.74 * moss);
+	}
+	// Tagged building surfaces (Hd_object_table::Finish). On mixed
+	// walls keep the brown beams distinct from the grey infill.
+	int finish = int(nrm.a * 255.0 + 0.5);
+	if (fx_detail() && finish >= 13 && finish <= 15) {
+		vec2 art = floor(Pw.xy - Pw.z);
+		float timber = finish == 13 ? 1.0 : finish == 14 ? 0.0 : smoothstep(0.035, 0.16, albedo.r - albedo.b);
+		float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+		float outdoor = sheltered(P) ? 0.0 : 1.0;
+		float splash = (1.0 - smoothstep(0.0, 11.0, zl)) * outdoor;
+		float joint = 1.0 - smoothstep(-0.15, 0.11, relief);
+		float stain = noise(art * 0.048 + 7.3);
+		float wear = smoothstep(0.25, 0.75, stain);
+		// Sun-bleached fibres over darker grain. Vertical boards on
+		// the sides, horizontal on the top of a crate or table.
+		vec2 board = (flags & FACE_MASK) == FACE_TOP ? art.yx : art;
+		float grain = noise(board * vec2(0.48, 0.065) + 14.3);
+		vec3 wood = base * (0.82 + 0.33 * grain) * (1.0 - 0.28 * splash * stain);
+		wood = mix(wood, vec3(lum) * vec3(1.19, 1.04, 0.83), (0.13 + 0.28 * outdoor) * wear * (1.0 - joint));
+		// Mineral streaks on raised stone.
+		float streak = noise(art * vec2(0.19, 0.027) + 57.1);
+		vec3 stone = base * (0.83 + 0.28 * streak + 0.14 * wear * (1.0 - joint));
+		float runoff = outdoor * smoothstep(0.35, 0.78, streak) * (1.0 - wear * 0.6);
+		stone *= mix(vec3(1.0), vec3(0.74, 0.83, 0.88), runoff);
+		int face = flags & FACE_MASK;
+		if (finish >= 14 && timber < 1.0 && face != FACE_TOP && zl < 17.0 && env.x < 0.5
+			&& (flags & (DOOR | ACTOR | FLOATING)) == 0) {
+			// Look just outside the wall. Its own tile may be under the eaves.
+			vec2 outwards = face == FACE_EAST ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+			if (!under_roof(vec3(P.xy + outwards * 5.0, land))) {
+				stone = foundation_moss(stone, floor(Pw.xy), art, face, max(zl, 0.0), joint, 1.0);
+			}
+		}
+		base = mix(stone, wood, timber);
+	}
+	// A look up the projection diagonal finds the foot of either wall
+	// face. The rise to the sampled point accounts for the shift along
+	// both axes. Only tagged masonry and mixed walls can seed a patch.
+	if (fx_detail() && env.x < 0.5 && on_land && !water && !coastal_of(g)
+		&& (meadow_floor || loose_soil || material == MAT_SOLID || material == MAT_TRACK)
+		&& (flags & (DOOR | ACTOR | FLOATING)) == 0 && all(greaterThanEqual(texel, ivec2(7)))) {
+		ivec2 q = texel - ivec2(7);
+		int tag = int(texelFetch(u_nbuf, q, 0).a * 255.0 + 0.5);
+		if (tag == 14 || tag == 15) {
+			vec4 wall = texelFetch(u_gbuf, q, 0);
+			int face = flags_of(wall) & FACE_MASK;
+			float gap = 7.0 - (wall.r * 255.0 - z);
+			if (face != FACE_TOP && (flags_of(wall) & (DOOR | ACTOR | FLOATING | UNLIT)) == 0
+				&& gap >= 0.0 && gap < 7.0 && !under_roof(P)) {
+				vec2 outwards = face == FACE_EAST ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+				vec2 foot = floor(Pw.xy - outwards * gap);
+				float joint = 1.0 - smoothstep(-0.15, 0.11, relief);
+				// Fade before the end of the search, especially on paving.
+				float strength = 0.88 * (1.0 - smoothstep(3.0, 7.0, gap));
+				base = foundation_moss(base, foot, floor(Pw.xy - Pw.z), face, -gap, joint, strength);
+			}
+		}
 	}
 	// (In caves, damp rock: the walls, and the floor in patches.)
 	float damp    = soft ? 0.0 : env.z * mix(1.0, 0.5 * smoothstep(0.55, 0.75, noise(Pw.xy * 0.15)), up);
@@ -784,7 +1340,7 @@ void main() {
 	}
 	// Floors, furniture and walls under a roof stay dry.  Reuse the same
 	// exposure for the absorbed colour and the reflective surface film.
-	float rain_wet = water || !fx_wet() ? 0.0 : weather.z;
+	float rain_wet = water || !fx_wet() ? 0.0 : surface_wetness(Pw.xy);
 	if (rain_wet > 0.0 && sheltered(P)) {
 		rain_wet = 0.0;
 	}
@@ -797,24 +1353,33 @@ void main() {
 		float retention = smoothstep(0.35, 0.65, noise(Pw.xy * 0.06));
 		wet *= mix(0.45, 1.0, retention);
 		soaked *= mix(0.78, 1.0, retention);
-		if (zl < 3.0 && (material == MAT_SOLID || material == MAT_POLISHED) && fx_wet()) {    // (Sand soaks it up.)
-			// (In caves, pools: under the drips, and in hollows.)
-			float level = env.x > 0.5 ? cave_pool_level(Pw.xy) : puddle_level(Pw.xy, wet);
+		bool street = material == MAT_SOLID || material == MAT_POLISHED || material == MAT_TRACK;
+		if (zl < 3.0 && street && fx_wet() && (env.x > 0.5 || (rain_wet > 0.0 && on_land))) {
+			// The dark wet joints last longer than the film on the tops.
+			if (env.x < 0.5) {
+				wet = ground_wetness(Pw.xy);
+				float joint = 1.0 - smoothstep(-0.25, 0.15, relief);
+				soaked = mix(wet, max(wet, rain_wet), joint);
+			}
+			float level = env.x > 0.5 ? cave_pool_level(Pw.xy) : street_level(Pw.xy, wet, material);
 			if (env.x > 0.5) {    // (The rock round them is wet too.)
 				wet = max(wet, 0.7 * smoothstep(-0.3, 0.0, level));
 			}
-			puddle      = puddle_water(stone_height(texel), level);    // (water.frag mirrors the world in it.)
+			float stone = stone_height(texel);
+			puddle = puddle_water(env.x > 0.5 ? stone : street_stone(stone), level);
 			// Shallow water softens the relief without erasing the paving
 			// visible underneath it.
-			N           = normalize(mix(N, vec3(0.0, 0.0, 1.0), puddle * 0.65));
+			N           = normalize(mix(N, vec3(0.0, 0.0, 1.0), puddle * (env.x > 0.5 ? 0.65 : 0.43)));
 			// Stones standing in water, or just above it, are soaked dark.
-			base *= mix(1.0, 0.72, smoothstep(-0.2, 0.05, level));
+			base *= env.x > 0.5 ? mix(1.0, 0.72, smoothstep(-0.2, 0.05, level))
+								: mix(1.0, 0.80, smoothstep(-0.13, 0.02, level));
 		}
 	}
-	if (material == MAT_SWAMP && !water) {
-		// Boggy ground: sodden, darker and a little duller, wetter in patches.
-		base = mix(vec3(dot(base, vec3(0.2126, 0.7152, 0.0722))), base, 0.8) * vec3(0.95, 0.95, 0.82);
-		wet  = max(wet, 0.45 + 0.35 * smoothstep(0.3, 0.7, noise(Pw.xy * 0.09)));
+	if (marsh > 0.0) {
+		// Let damp soil and the sheen on it taper off together.
+		vec3 peat = mix(vec3(dot(base, vec3(0.2126, 0.7152, 0.0722))), base, 0.8) * vec3(0.95, 0.95, 0.82);
+		base = mix(base, peat, marsh);
+		wet  = max(wet, marsh * (0.45 + 0.35 * smoothstep(0.3, 0.7, noise(Pw.xy * 0.09))));
 	}
 	if (view == VIEW_CAVE) {
 		vec3 Pc;
@@ -837,7 +1402,7 @@ void main() {
 		// (Over a few texels, so it lies in clumps on each bough, not a
 		// speckle.)
 		float lum   = 0.4 * art_lum(texel) + 0.15 * (art_lum(texel + ivec2(1, 0)) + art_lum(texel - ivec2(1, 0))
-						 + art_lum(texel + ivec2(0, 1)) + art_lum(texel - ivec2(0, 1)));
+						 + art_lum_row(texel, ivec2(0, 1), tree_off) + art_lum_row(texel, ivec2(0, -1), tree_off));
 		lum += 0.08 * (noise(Pw.xy * 0.3 + 4.0) - 0.5);
 		float tiers = smoothstep(0.09, 0.16, lum);
 		float faces = smoothstep(-0.1, 0.5, N_still.z);
@@ -852,6 +1417,21 @@ void main() {
 	if (snowy > 0.0 && dusted_of(g)) {
 		// Weeds, stones, bones: only a dusting, in patches; they still show.
 		snowy *= mix(0.12, 0.5, smoothstep(0.3, 0.7, noise(Pw.xy * 0.5 + 1.7)));
+	}
+	// Ground and mountains that are snow in their own art (Serpent Isle's
+	// north) lie under ours all the year, whatever the weather: one snow
+	// over the ground, the drifts and the heights.  (As painted, each piece
+	// showed as a square beside the next, speckled with white, and stood
+	// apart from snow that had fallen on what's round it.)
+	// (Where the art is snow: not the black kept over a range from inside a
+	// cave under it.)
+	bool snow_art = material == MAT_SNOW && !water && max(albedo.r, max(albedo.g, albedo.b)) > 0.3;
+	if (snow_art) {
+		snowy = 1.0;
+		// (Under it, where it thins at the water's edge: wet ice, grey-blue.
+		// Not the art's own colour: its lilac showed there, a bright rim
+		// drawn round every shore.)
+		base = vec3(0.36, 0.47, 0.55) * mix(0.75, 1.0, smoothstep(0.3, 0.8, dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
 	}
 	// Along the water's edge the snow's wet and thin: a band of dark slush,
 	// so the shore shows.
@@ -899,7 +1479,10 @@ void main() {
 					}
 					// (Against things standing up: walls, trunks, posts; not
 					// low rocks, which would ring with a square halo.)
-					if (solid_at(vec3(P.xy + d * dist, 9.0)) && !hit_person) {
+					// (Above the land here: on the hills, the land itself
+					// stood in the way, and all the higher ground was one
+					// drift, smooth, ending at a line along the slope.)
+					if (solid_at(vec3(P.xy + d * dist, land + 9.0)) && !hit_person) {
 						best = dist;
 						to   = d;
 						break;
@@ -1002,6 +1585,11 @@ void main() {
 		texture_ *= 1.0 + 0.10 * min(relief, 0.0);
 		snow_detail = mix(texture_, 1.0, smoothstep(0.2, 0.85, drift));
 	}
+	if (snow_art) {
+		// The ground has a surface of its own (below); the heights keep
+		// the crags and gullies painted into them, as shade in the snow.
+		snow_detail = (flags & GROUND) != 0 ? 1.0 : mix(0.72, 1.0, smoothstep(0.4, 0.8, dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+	}
 	// Wet pores scatter less pale light: deepen the existing pigment,
 	// without shifting its hue or brightening already saturated foliage.
 	// Neutral stone stays neutral and the original grain remains visible.
@@ -1013,7 +1601,7 @@ void main() {
 	// Snow covers the wet material; melting reveals the damp colour below.
 	base          = mix(base * damp_, vec3(0.82, 0.85, 0.9) * 0.6, snowy);
 	float pressed = 0.0;    // How deep a footprint in the snow is here.
-	if (snowy > 0.0 && (material == MAT_GRASS || !fx_detail())) {
+	if (snowy > 0.0 && (material == MAT_GRASS || !fx_detail() || (snow_art && (flags & GROUND) != 0))) {
 		// Over grass the snow has a surface of its own: fine ripples the
 		// wind's left, so it isn't flat white.  (Streets, roofs and the
 		// like keep the relief of their art, showing through the snow.)
@@ -1022,7 +1610,14 @@ void main() {
 		float       h0 = fbm(sp);
 		float       hx = fbm(sp + vec2(e * 0.16, 0.0));
 		float       hy = fbm(sp + vec2(0.0, e * 0.24));
-		vec3        Ns = normalize(vec3(-(hx - h0) / e * 2.2, -(hy - h0) / e * 2.2, 1.0));
+		vec2        gs = vec2(hx - h0, hy - h0) / e * 2.2;
+		if (snow_art) {
+			// (Out on the snowfields, nothing but this to look at: the few
+			// deepest ripples went dark in a low sun, dashes scattered over
+			// the white.)
+			gs = clamp(gs, vec2(-0.3), vec2(0.3));
+		}
+		vec3        Ns = normalize(vec3(-gs, 1.0));
 		N              = normalize(mix(N, Ns, snowy * up));
 	}
 	if (drift > 0.0) {    // (Deep by a wall: smooth, sloping away from it.)
@@ -1031,19 +1626,50 @@ void main() {
 	// Footprints in the snow (from the map of them in the world): each a
 	// shallow dip, shaded grey, its sides catching the light or not as
 	// they face.
-	if (snowy > 0.5 && ground && material != MAT_ROOF && zl < 3.0 && !water && fx_footsteps() && iced < 0.5) {
+	// (And in ground that's snow in its own art.)
+	float printed = material == MAT_SNOW ? 1.0 : snowy;
+	if (printed > 0.5 && ground && material != MAT_ROOF && zl < 3.0 && !water && fx_footsteps() && iced < 0.5) {
 		pressed = print_at(Pw.xy);
 		vec2 dp = vec2(print_at(Pw.xy + vec2(1.0, 0.0)) - print_at(Pw.xy - vec2(1.0, 0.0)),
 					   print_at(Pw.xy + vec2(0.0, 1.0)) - print_at(Pw.xy - vec2(0.0, 1.0)));
 		if (pressed > 0.0 || dot(dp, dp) > 0.0) {
-			N    = normalize(N + vec3(dp * 0.45 * snowy, 0.0));
-			base = mix(base, base * 0.88, pressed * snowy);
+			N    = normalize(N + vec3(dp * 0.45 * printed, 0.0));
+			base = mix(base, base * 0.88, pressed * printed);
 		}
 	}
 	wet *= 1.0 - snowy;
 	const vec3 V  = vec3(0.57735);    // Towards the viewer.
 	vec3  shine      = vec3(0.0);    // Light reflected by wet surfaces and water.
 	const float spec_sun   = 60.0;
+	// Where a built thing's top meets its side the edge is rounded, and all
+	// such edges in view lie the same way; the view's from one way too, so
+	// every one of them mirrors a low sun at once: a white line along each
+	// wall, rail and eave.  Along those edges, and on the narrow tops by
+	// them, the sun's sheen is faint and broken up, as the ground's is: over
+	// the art's bright parts, and in patches.  (Not on the land, nor across
+	// a floor or a roof away from its edge.)
+	float top_flat = 0.0;
+	if ((flags & GROUND) == 0 && !water && !soft) {
+		vec3 Nb = normal_of(nrm);    // (As the thing's box has it, without the art's relief.)
+		if (material != MAT_ROOF) {
+			top_flat = smoothstep(0.97, 0.8, max(max(abs(Nb.x), abs(Nb.y)), Nb.z));
+		}
+		if ((flags & FACE_MASK) == FACE_TOP) {
+			// (Narrow: within a few texels of where the top ends and drops
+			// away, on any side.  Roof pieces step down one to the next.)
+			for (int k = 0; k < 4; k++) {
+				ivec2 q    = texel + 5 * ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
+				vec4  gq   = texelFetch(u_gbuf, clamp(q, ivec2(0), ivec2(size) - 1), 0);
+				bool  drop = gq.r * 255.0 < z - 2.5 && (flags_of(gq) & UNLIT) == 0
+							 && !(material == MAT_ROOF && material_of(gq) == MAT_ROOF);
+				if (drop) {
+					top_flat = 1.0;
+				}
+			}
+		}
+	}
+	float top_breakup = (0.2 + 0.8 * smoothstep(0.42, 0.62, dot(albedo, vec3(0.2126, 0.7152, 0.0722))))
+	                  * (0.25 + 0.75 * smoothstep(0.35, 0.7, noise(Pw.xy * 0.11 + Pw.z * 0.37)));
 	float spec_light = env.x > 0.5 ? 90.0 : ground ? 160.0 : 40.0;    // (Flat wet ground: a tighter glare.)
 
 	// Ambient: sky from above, bounced light from below and the sides, both
@@ -1063,8 +1689,29 @@ void main() {
 		ivec2 feet = clamp(ivec2(floor(pos + vec2(z, z + 3.0))), ivec2(0), ivec2(tex_size.xy) - 1);
 		ao         = texelFetch(u_ao, feet, 0).r;
 	}
+	// A room's floor and walls. Exclude trees that also hide roofs and
+	// keep figures out of the extra darkening along the skirting.
+	bool room = fx_indoor() && roofs.z > 0.5 && env.x < 0.5 && !water
+				&& material != MAT_PERSON && (flags & (ACTOR | FLOATING)) == 0
+				&& room_kind(P.xy) != 0 && sheltered(P);
 	float enclosed = clamp(fx2.w * (1.0 - ao), 0.0, 0.9);
+	float recess = 1.0;
+	if (room) {
+		// The short contact rays catch chair legs and table edges. The
+		// wider AO pass catches corners between walls. Deepen both near
+		// the floor without flattening the lit tops of furniture.
+		float low = 1.0 - smoothstep(0.0, 10.0, P.z - roofs.w * 4.0);
+		float side = (flags & FACE_MASK) != FACE_TOP ? 1.0 : 0.0;
+		float foot = low * (1.0 - contact);
+		recess -= 0.44 * foot + enclosed * (0.20 + 0.20 * low + 0.14 * side);
+		recess = max(recess, 0.56);
+	}
 	vec3 light = (sky.rgb * (0.65 + 0.35 * N.z) + bounce.rgb * (1.0 - 0.5 * N.z)) * contact * (1.0 - enclosed);
+	// Leaves filter the skylight in the shadow of a crown. Direct
+	// sunlight through its gaps and local light sources keep their hue.
+	float shade = wood.g * daylight() * (1.0 - snowy) * (1.0 - 0.74 * occ[0].r);
+	light *= mix(vec3(1.0), vec3(0.81, 1.12, 0.87), shade);
+	light += shade * vec3(0.012, 0.035, 0.011) * contact;
 	// Shade on snow is lit only by the sky: cold and deep (and the sun on it
 	// warm, below).
 	light *= mix(vec3(1.0), vec3(0.48, 0.58, 0.9), snowy);
@@ -1095,6 +1742,13 @@ void main() {
 		// dimmed for deeper shadows: x1.2.)
 		light *= mix(0.48, 1.2, smoothstep(0.0, 1.0, seen > 0.0 ? open_ / seen : 1.0));
 	}
+	// Transfer colour only onto low outdoor walls. Keep contact shadows
+	// at the joint and fade out before reaching the eaves.
+	if (fx_detail() && env.x < 0.5 && material == MAT_SOLID && (flags & FACE_MASK) != FACE_TOP
+		&& (flags & (GROUND | ACTOR | FLOATING)) == 0 && zl < 21.0 && daylight() > 0.0 && !sheltered(P)) {
+		float gain = (1.0 - smoothstep(3.0, 21.0, zl)) * contact * (1.0 - enclosed);
+		light += ground_bounce(P, land, flags & FACE_MASK) * gain * daylight();
+	}
 	// Direct light is darkened a little near contact too, which grounds
 	// objects where they meet the floor.
 	float direct_contact = mix(1.0, contact, 0.35) * (1.0 - 0.45 * enclosed);
@@ -1109,6 +1763,12 @@ void main() {
 	float canopy = 1.0 - smoothstep(0.6, 1.0, cover);
 	vec3  sun    = vec3(0.0);    // The sun's (or Trammel's), for the snow's glitter.
 	vec3  sheen  = vec3(0.0);
+	// Gather the rim in the same loops as the diffuse light. It follows
+	// the same shadows, cloud cover and flicker without a second light list.
+	bool figure = material == MAT_PERSON && fx_rim();
+	bool party  = figure && party_of(g);
+	vec2 edge   = figure ? figure_edge(texel, z) : vec2(0.0);
+	vec3 rim_light = vec3(0.0);
 	// Gold (glow kind 11) shines as a metal does: each texel of its art a
 	// little facet tilted its own way, so the coins in a pile catch the
 	// light each in turn, not all as one flat plate.
@@ -1127,35 +1787,36 @@ void main() {
 			break;
 		}
 		vec3  L   = normalize(Ld.xyz);
-		float ndl = diffuse(N, L, wrap);
+		float ndl = mix(diffuse(N, L, wrap), rough_diffuse(N, L, V), earth);
 		vec3  s   = Lc.rgb * mix(1.0, k == 0 ? occ[0].r : occ_moon2, Lc.w) * direct_contact;
-		if (sky_extra.x > 0.01 && env.x < 0.5) {
-			// Clouds' shadows drifting over the land with the wind: broad and
-			// soft-edged, cast along the sun's way from clouds high up (so they
-			// run on over roofs and walls).  A few on a fair day (sky_extra.x
-			// about 0.35), many when it's cloudy (1).
-			vec2  drift = vec2(0.95, -0.3) * 9.0 * (time + breath_info.w);    // World pixels.
-			vec2  q     = Pw.xy + L.xy * ((260.0 - Pw.z) / max(L.z, 0.25)) - drift;
-			vec2  w     = q * 0.0032;
-			w += vec2(fbm(w * 0.7 + 3.1), fbm(w * 0.7 + 8.3)) * 0.9;    // (Billowing shapes.)
-			float c     = fbm(w) + 0.06 * noise(q * 0.03);              // (Ragged edges.)
-			float lo    = mix(0.64, 0.4, sky_extra.x);
-			float cloud = smoothstep(lo, lo + 0.1, c) * smoothstep(0.0, 0.2, sky_extra.x);
-			s *= 1.0 - mix(0.62, 0.78, sky_extra.x) * cloud;
-		}
+		// Felucca crosses the sky independently of Trammel.
+		s *= k == 0 ? texelFetch(u_mask, texel, 0).a : cloud_light(Pw, L);
+		// (Not on ground that's snow in its art: the open snowfields of
+		// Serpent Isle's north, where no tree stands for miles.)
 		if (fx_detail() && env.x < 0.5 && L.z > 0.08 && canopy > 0.0 && ground && (material == MAT_SOLID || on_snow > 0.0)
-			&& zl < 3.0 && !water && !under_roof(P)) {
+			&& !snow_art && zl < 3.0 && !water && !under_roof(P)) {
 			float reach = material == MAT_SOLID ? 1.0 : on_snow;
 			s *= 1.0 - mix(0.62, 0.5, on_snow) * reach * canopy * canopy_shade(Pw, L, time, on_snow, smoothstep(0.0, 0.85, cover));
 		}
 		// Leave room for relief in sunlit snow before highlight compression.
 		light += s * ndl * mix(vec3(1.0), vec3(1.04, 1.01, 0.95) * 0.78, snowy);
+		if (figure) {
+			rim_light += s * rim_weight(edge, L);
+		}
 		float sun_h = max(dot(N, normalize(L + V)), 0.0);
-		shine += s * pow(sun_h, spec_sun);
+		shine += s * pow(sun_h, spec_sun) * tile_glaze;
+		if (roof && wet > 0.0 && fx_detail()) {
+			// A film of rain on the curved caps catches a broader image
+			// of each moon, broken up by the tile ridges and worn glaze.
+			float cap = smoothstep(0.02, 0.44, relief) * tile_glaze;
+			float moon = 1.0 - daylight();
+			float arc = pow(max(dot(N, normalize(L + 0.18 * V)), 0.0), 7.0);
+			shine += s * arc * cap * mix(0.035, 1.35, moon);
+		}
 		// Dry stone, tiles and wood catch the sun too: a soft sheen on their
 		// raised parts.
 		if ((walling(material) || material == MAT_ROOF || material == MAT_POLISHED) && fx_detail()) {
-			sheen += s * pow(sun_h, 10.0) * 0.3 * smoothstep(-0.1, 0.6, relief);
+			sheen += s * pow(sun_h, 10.0) * tile_glaze * 0.3 * smoothstep(-0.1, 0.6, relief) * mix(1.0, 0.15 * top_breakup, top_flat);
 		}
 		if (gold_k > 0.0) {
 			float gh = max(dot(Ng, normalize(L + V)), 0.0);
@@ -1166,24 +1827,80 @@ void main() {
 			sun = s;
 		}
 	}
+	// Crest light: the sun catching the tops of dunes and hills, most when
+	// it's low, along the side of a ridge that faces it (a sheen along the
+	// sand's crests).  From the lie of the land (terrain.h), not the art:
+	// how far the land here stands above a ring round it, near (a dune's
+	// sharp crest: a band along it) and wide (a hill's broad top, softer).
+	vec3 crest_light = vec3(0.0);
+	if (env.x < 0.5 && (flags & GROUND) != 0 && zl < 3.0 && !water && sun_dir.z > 0.0 && fx_detail()) {
+		float h0 = terrain_held(P.xy);
+		float n1 = 0.0;
+		float n2 = 0.0;
+		for (int i = 0; i < 6; i++) {
+			vec2 d = vec2(cos(float(i) * 1.0472), sin(float(i) * 1.0472));
+			n1 += terrain_held(P.xy + d * 8.0);
+			n2 += terrain_held(P.xy + d.yx * 30.0);
+		}
+		// Sand or earth (above).  Bare earth is dull: no gleam along a crest,
+		// and that sharp band lay on a dirt road as a milky stripe.  On it
+		// the glow's broad, over the hill's top, as on grass, and the low
+		// sun rakes across it (below).
+		float pale  = sandy(material) ? 1.0 - earth : 0.0;
+		float top   = max(smoothstep(0.15, 1.2, h0 - n1 / 6.0) * (1.0 - 0.75 * earth),
+						  (sandy(material) ? mix(0.9, 1.0, pale) : 0.6) * smoothstep(0.5, 4.0, h0 - n2 / 6.0));
+		if (top > 0.0) {
+			// The land's slope here.
+			vec2  grad = vec2(terrain_held(P.xy + vec2(8.0, 0.0)) - terrain_held(P.xy - vec2(8.0, 0.0)),
+							  terrain_held(P.xy + vec2(0.0, 8.0)) - terrain_held(P.xy - vec2(0.0, 8.0))) / 16.0;
+			vec3  L    = normalize(sun_dir.xyz);
+			vec2  Lh   = length(L.xy) > 0.01 ? normalize(L.xy) : vec2(0.0);
+			// (Facing the sun: the land rises away from it.)
+			float face = clamp(0.3 + 3.0 * dot(-grad, Lh), 0.0, 1.0);
+			float low  = 1.0 - smoothstep(0.12, 0.6, L.z);
+			float k    = top * face * mix(0.35, 1.3, low) * smoothstep(0.0, 0.05, L.z);
+			crest_light = sun * k * vec3(1.08, 1.0, 0.86);
+			if (earth > 0.0) {
+				// Earth: clods, stones and the rims of ruts turned to the sun
+				// lit warm, their far sides and the hollows left dark (by the
+				// art's relief), and more of it: dark earth gives little back.
+				float rake = clamp(0.6 + 2.2 * dot(N.xy, Lh) + 0.5 * relief, 0.2, 1.8);
+				crest_light *= mix(vec3(1.0), 1.2 * rake * vec3(1.06, 0.99, 0.86), earth);
+			}
+			crest_light *= 1.0 - 0.43 * desert;
+			light += crest_light;
+			sheen += crest_light * 0.35 * pale * (1.0 - 0.74 * desert);    // (Sand's crests gleam a little.)
+		}
+	}
+	// Light passing through individual leaves at the sunward edge of
+	// a crown. Use the art's brighter leaves to keep the trunks dark.
+	if (crown && fx_detail() && env.x < 0.5 && sun_dir.z > 0.0) {
+		float leaf = smoothstep(0.09, 0.38, albedo.g) * smoothstep(0.01, 0.15, max(albedo.g, albedo.r) - albedo.b);
+		float rim = smoothstep(0.0, 0.72, dot(N.xy, sun_dir.xy)) * (1.0 - smoothstep(0.45, 0.95, sun_dir.z));
+		float thin = leaf * rim * (0.6 + 0.4 * tossed);
+		thin += foliage * leaf * cluster * (0.18 + 0.28 * tossed);
+		sheen += sun * vec3(0.21, 0.155, 0.035) * thin * daylight();
+	}
 	// Snow covers the glossy stone or tile beneath it.
 	sheen *= 1.0 - snowy;
 	// Snow glitters in the sun: here and there a crystal catches it, now
 	// and then (a texel, fixed in the world; none in shade).
 	vec3 glitter = vec3(0.0);
-	if (snowy > 0.4 && pressed < 0.3 && material != MAT_PERSON) {
+	// (Snow in the art too, where it's bright: not its blue shade.)
+	float lain = max(snowy, field_snow * smoothstep(0.35, 0.55, dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+	if (lain > 0.4 && pressed < 0.3 && material != MAT_PERSON) {
 		vec2  cell = floor(Pw.xy);
 		float h    = hash12(cell + 31.7);
 		if (h > 0.992) {
 			float tw = 0.5 + 0.5 * sin(time * (1.2 + 2.5 * hash12(cell + 7.3)) + h * 300.0);
 			float day = smoothstep(0.6, 1.4, day_info.y);    // (Sunlight: not the moons.)
-			glitter   = sun * pow(tw, 12.0) * 0.85 * smoothstep(0.4, 0.8, snowy) * day;
+			glitter   = sun * pow(tw, 12.0) * 0.85 * smoothstep(0.4, 0.8, lain) * day * (lain > snowy ? smoothstep(0.5, 0.85, N.z) : 1.0);
 		}
 	}
 	// The snow on the mountains' heights (the white streaks in their art,
 	// all the year) glitters too, where the sun's on it.
 	float peak_snow = snowy < 0.4 ? peak_snow_of(material, flags, albedo) : 0.0;
-	if (peak_snow > 0.0) {
+	if (peak_snow > 0.0 && field_snow == 0.0) {
 		float day = smoothstep(0.6, 1.4, day_info.y);
 		glitter += sun * peak_glint(floor(Pw.xy), time) * peak_snow * day * smoothstep(0.5, 0.85, N.z);
 	}
@@ -1215,6 +1932,21 @@ void main() {
 	int  dkind     = int(nrm.a * 255.0 + 0.5);
 	bool dragon    = material == MAT_PERSON && (dkind == 9 || dkind == 10);
 	vec3 dragon_lit = vec3(0.0);
+	// Catch nearby flames on polished floors, bright fittings, gold
+	// and glass. Use the same flicker and visibility as the diffuse light.
+	int gi = int(texelFetch(u_glass, texel, 0).r * 255.0 + 0.5);
+	float polish = 0.0;
+	if (room && fx_detail()) {
+		float value = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+		if (material == MAT_POLISHED) {
+			polish = 0.08 * smoothstep(0.20, 0.70, value);
+		} else if (gold_k > 0.0 || gi != 255) {
+			polish = 0.24;
+		} else if (!ground && material == MAT_SOLID && zl < 16.0 && nrm.b == 0.0) {
+			polish = 0.11 * smoothstep(0.48, 0.84, value);
+		}
+	}
+	vec3 candle = vec3(0.0);
 	for (int i = 0; i < count; i++) {
 		vec4  lp   = lights[3 * i];
 		vec4  lc   = lights[3 * i + 1];
@@ -1224,7 +1956,7 @@ void main() {
 			continue;
 		}
 		vec3  Ld  = d / max(dist, 0.001);
-		float nd  = diffuse(N, Ld, wrap);
+		float nd  = mix(diffuse(N, Ld, wrap), rough_diffuse(N, Ld, V), earth);
 		if (material == MAT_PERSON) {
 			// (People are drawn standing, taller than their box, so most
 			// of a figure is its box's top: lit by a lamp or torch as an
@@ -1239,7 +1971,14 @@ void main() {
 		float vis = light_vis(i, occ);
 		vec3 lit = lc.rgb * (att * fl * vis * direct_contact);
 		light += lit * nd;
-		shine += lit * pow(max(dot(N, normalize(Ld + V)), 0.0), spec_light);
+		if (figure) {
+			rim_light += lit * rim_weight(edge, Ld) * (0.75 - 0.45 * dot(Ld, V));
+		}
+		float halfway = max(dot(N, normalize(Ld + V)), 0.0);
+		shine += lit * pow(halfway, spec_light);
+		if (polish > 0.0 && light_flicker(lc) > 0.0 && lc.r > lc.b && light_shadows(lc)) {
+			candle += lit * (0.65 * pow(halfway, 8.0) + 0.35 * pow(halfway, 40.0));
+		}
 		if (dragon) {
 			dragon_lit += lit;
 		}
@@ -1373,6 +2112,31 @@ void main() {
 		light += Lout * 1.3 * (open_lit + (all_lit - open_lit) * shut_t / max(shut_e, 1e-4));
 	}
 
+	if (room) {
+		light *= recess;
+		if (window_info.x > 0.0) {
+			vec3 L = normalize(sun_dir.xyz);
+			float cloud = texelFetch(u_mask, texel, 0).a;
+			vec3 beam = window_sun(P, L, false) * cloud;
+			light += beam * diffuse(N, L, 0.14) * direct_contact * 1.18;
+			if (fx_mist()) {
+				glitter += window_sun(P, L, true) * cloud * 0.023;
+			}
+		}
+	}
+
+	if (party) {
+		// Lift shaded folds. At the other extreme, compress each colour
+		// of the incident light before it can bleach entire palette ramps.
+		// Emission, including enchantments, is added separately.
+		vec3 excess = max(light - 0.85, 0.0);
+		light = min(light, vec3(0.85)) + excess / (1.0 + 1.15 * excess);
+		light += vec3(0.17, 0.18, 0.21) * (1.0 - smoothstep(0.0, 0.8, light));
+		if (fx_detail()) {
+			light += min(light, vec3(0.85)) * figure_bounce(texel, zl, land);
+		}
+	}
+
 	if (view == VIEW_LIGHT) {
 		o_color = show(to_srgb(tonemap(0.5 * light)));
 		return;
@@ -1386,7 +2150,44 @@ void main() {
 	if (material == MAT_PERSON) {
 		light = max(light, vec3(0.1, 0.095, 0.09));
 	}
-	vec3 col = base * light + glow + sheen * mix(vec3(1.0), base * 2.0, 0.5);
+	vec3 col = base * light + sheen * mix(vec3(1.0), base * 2.0, 0.5);
+	if (figure) {
+		// Soft limit even when many lights overlap. Keep the ink dark.
+		float value = max(albedo.r, max(albedo.g, albedo.b));
+		float paint = smoothstep(0.04, 0.42, value);
+		float rim_peak = max(rim_light.r, max(rim_light.g, rim_light.b));
+		vec3 edge_light = rim_light / (1.0 + rim_peak);
+		col += edge_light * mix(0.025, party ? 0.27 : 0.18, paint);
+
+		// A narrow reflection travelling across bright steel and brass
+		// colours in the held sprite. Leave magical items to their glow.
+		if (fx_detail() && held_of(g) && dkind == 0) {
+			float steel = 1.0 - smoothstep(0.05, 0.17, value - min(albedo.r, min(albedo.g, albedo.b)));
+			float brass = gold_of(albedo) * smoothstep(0.70, 0.85, albedo.r)
+			            * smoothstep(0.69, 0.82, albedo.g / max(albedo.r, 0.001));
+			float metal = max(steel, brass) * smoothstep(0.35, 0.76, value);
+			vec2 cell = floor(vec2(texel) + env2.zw);
+			float sweep = pow(max(0.0, sin(dot(cell, vec2(0.34, -0.21)) + time * 1.9)), 14.0);
+			col += metal * sweep * (0.46 * min(light, vec3(1.0)) + 0.26 * edge_light);
+		}
+	}
+	// A bright red channel can saturate across an entire autumn crown
+	// or a row of terracotta tiles. Compress the diffuse peak before
+	// grading. Keep the lighter leaf veins and the yellow tips in the
+	// autumn ramp. Rain glints and emission retain their full range.
+	if (fx_detail() && (crown || roof) && env.x < 0.5) {
+		float high = max(col.r, max(col.g, col.b));
+		float knee = roof ? 0.52 : 0.35;
+		float over = max(0.0, high - knee);
+		float limit = roof ? 0.46 : mix(0.28, 0.74, smoothstep(-0.4, 0.52, relief));
+		float mapped = min(high, knee) + limit * over / (limit + over);
+		vec3 rolled = col * (mapped / max(high, 0.0001));
+		if (!roof) {
+			rolled = mix(rolled, min(col, vec3(mapped)), 0.65);
+		}
+		col = mix(col, rolled, daylight() * (1.0 - snowy));
+	}
+	col += glow;
 	if (snowy > 0.0) {
 		// Sunlit snow rolls off below white (it was blown out at noon), so
 		// its ripples, prints and glitter show, and the shade can go deep.
@@ -1397,6 +2198,7 @@ void main() {
 		// Keep the shallow texture readable even in the brightest light.
 		col *= mix(1.0, snow_detail, snowy);
 	}
+	peak_snow = max(peak_snow, snowy < 0.4 ? field_snow : 0.0);
 	if (peak_snow > 0.0) {
 		// The snow on the mountains rolls off below white too, as lying
 		// snow's does (it was blown out at noon), so its glitter shows.
@@ -1414,48 +2216,17 @@ void main() {
 	if (puddle == 0.0 && ground && wet > 0.2 && zl < 3.0 && material != MAT_GRASS && fx_wet()) {
 		// Wet stones mirror lamps in broken glints, on the stones' tops.
 		float tops = smoothstep(0.42, 0.62, dot(albedo, vec3(0.2126, 0.7152, 0.0722)));
-		col += mirrored_lights(pos, 0.5, vec2(0.0)) * 0.03 * tops * smoothstep(0.2, 0.8, wet);
-	}
-
-	// Rim light: the edges of a figure turned towards a fire or lamp
-	// behind or beside them catch its light, picking them out.
-	if (material == MAT_PERSON && fx_rim()) {
-		vec3 rim = vec3(0.0);
-		for (int i = 0; i < min(count, MAX_SHADOW_LIGHTS); i++) {
-			vec4  lp   = lights[3 * i];
-			vec4  lc   = lights[3 * i + 1];
-			vec3  d    = lp.xyz - P;
-			float dist = length(d);
-			if (dist >= lp.w * 0.6 || dist < 1.0) {
-				continue;
-			}
-			vec2  ls = (lp.xy - lp.z) - pos;    // Towards the light, on the screen.
-			if (dot(ls, ls) < 1.0) {
-				continue;
-			}
-			ivec2 q    = clamp(ivec2(floor(pos + normalize(ls) * 1.6)), ivec2(0), ivec2(size) - 1);
-			vec4  gq   = texelFetch(u_gbuf, q, 0);
-			// (Only the outline facing the light: outside is open, and
-			// inside, away from it, is still the figure.)
-			ivec2 qb   = clamp(ivec2(floor(pos - normalize(ls) * 2.0)), ivec2(0), ivec2(size) - 1);
-			bool  edge = (flags_of(gq) & ACTOR) == 0 && (flags_of(texelFetch(u_gbuf, qb, 0)) & ACTOR) != 0;
-			if (!edge) {
-				continue;
-			}
-			// (Whether the light reaches just outside the figure.)
-			float vis    = light_vis_at(i, q);
-			vis          = max(vis, 0.5);    // (The floor there may be shadowed by the figure itself.)
-			float behind = 0.5 - 0.5 * dot(d / dist, V);    // Brightest from behind.
-			rim += lc.rgb * falloff(dist, lp.w) * vis * (0.4 + 1.2 * behind);
-		}
-		col += rim * 0.3;
+		float film = smoothstep(0.2, 0.8, wet);
+		vec2 jitter = (N.xy + 0.18 * (noise(Pw.xy * 0.34) - 0.5)) * 2.0;
+		bool paving = material == MAT_SOLID || material == MAT_POLISHED;
+		float strength = paving && env.x < 0.5 ? 0.14 : 0.03;
+		col += mirrored_lights(pos, z, 0.62, jitter) * strength * tops * film;
 	}
 
 	// Glass in front (flasks, bottles): see-through.  It takes the light
 	// falling on what's behind it.  Clear glass lets most through, tinting
 	// it; the coloured contents less; dark outlines and the bright
 	// highlights on the glass hardly any.
-	int gi = int(texelFetch(u_glass, texel, 0).r * 255.0 + 0.5);
 	if (gi != 255) {
 		vec3  ga     = texelFetch(u_palette, ivec2(gi, 0), 0).rgb;
 		float lum    = dot(ga, vec3(0.2126, 0.7152, 0.0722));
@@ -1473,14 +2244,19 @@ void main() {
 		float spec   = smoothstep(0.75, 0.95, lum);
 		col += spec * (sky.rgb + bounce.rgb + 0.8 * light) * 0.9;
 	}
+	col += polish * candle / (1.0 + candle.r);
 	// Wet sheen: the sky's light and highlights from the sun and lamps
 	// (on stony ground, broken up over the stones' tops).
 	float stone_tops = ground ? 0.25 + 0.75 * smoothstep(0.42, 0.62, dot(albedo, vec3(0.2126, 0.7152, 0.0722))) : 1.0;
+	float glint      = mix(ground ? 0.8 : 1.6, 0.1 * top_breakup, top_flat);
 	// (Not on foliage and people: their highlights read as blobs.)
 	// Keep the directional glints, but avoid a milky sky veil undoing the
 	// richer wet colour.  Standing water has its own reflections.
+	// (Wet earth is mud: it glistens in specks, where water stands between
+	// the clods, not as a sheet.)
+	float mud = earth > 0.0 ? mix(1.0, 0.3 * smoothstep(0.62, 0.8, noise(Pw.xy * 0.4 + 3.0)), earth) : 1.0;
 	col += (soft ? 0.0 : wet)
-	       * (sky.rgb * 0.12 * mix(1.0, 0.35, rain_wet) * (0.4 + 0.6 * up) + shine * (ground ? 0.8 : 1.6) * stone_tops);
+	       * (sky.rgb * 0.12 * mix(1.0, 0.35, rain_wet) * (0.4 + 0.6 * up) * (1.0 - 0.6 * earth) + shine * glint * stone_tops * mud);
 	col += film_shine * wet * 2.5;
 	// Crystals in a cave's rock flashing in the torchlight.
 	if (env.x > 0.5 && fx_detail() && count > 0) {
@@ -1492,9 +2268,10 @@ void main() {
 	}
 	// Rain splashing: ripples on the ground, spray off roofs, nothing on
 	// foliage.  (Rain and snow in the air, fog and effects: air.frag.)
-	if (weather.x > 0.0 && !sheltered(P)) {
-		float splash = ground ? rain_ripples(Pw, time, weather.x) : roof ? rain_spray(Pw, time, weather.x) : 0.0;
-		col += (sky.rgb + bounce.rgb + 0.4 * light) * 0.6 * splash * weather.x;
+	if (rain_nearby() && !sheltered(P)) {
+		float rain = rain_at(Pw.xy);
+		float splash = ground ? rain_ripples(Pw, time, rain) * (1.0 - puddle) : roof ? rain_spray(Pw, time, rain) : 0.0;
+		col += (sky.rgb + bounce.rgb + 0.4 * light) * 0.7 * splash * rain;
 	}
-	o_color = vec4(col, 1.0);
+	o_color = vec4(col, turf);
 }

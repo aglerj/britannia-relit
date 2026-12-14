@@ -130,7 +130,7 @@ class Game_window {
 	// Gameplay objects:
 	Barge_object* moving_barge;    // ->cart/ship that's moving, or 0.
 	// Track barge landing to keep party and barge moving in sync.
-	Barge_object* landing_barge = nullptr;
+	std::weak_ptr<Barge_object> landing_barge;
 	// Don't recenter barge during lift off and landing.
 	bool                      suppress_barge_recenter = false;
 	Main_actor*               main_actor;      // Main sprite to move around.
@@ -289,7 +289,9 @@ public:
 	// The world tile of the ground drawn at a window position (game pixels):
 	// on raised land (terrain.h) the ground is drawn up and left by its
 	// height, so it's further down and right than screen_tile_x/y say.
-	void ground_tile_at(int x, int y, int& tx, int& ty) const;
+	void ground_tile_at(int x, int y, int& tx, int& ty, int lift_pixels = 0) const;
+	// Map a click on the picture back to the world buffer, leaving UI coordinates alone.
+	void world_pixel(int& x, int& y) const;
 
 	int tile_screen_x(int tx) const;
 	int tile_screen_y(int ty) const;
@@ -650,6 +652,8 @@ public:
 	}
 
 	void set_moving_barge(Barge_object* b);
+	// The carpet is still in the air after steering stops, until it touches down.
+	const Barge_object* get_flying_carpet() const;
 	// A flying carpet aloft hovers, bobbing gently: how far up (screen
 	// pixels) it and those on it are drawn now.
 	int get_hover_bob() const {
@@ -1021,6 +1025,7 @@ public:
 					   int qual = c_any_qual);    // Activate item in party.
 	// Find object (x, y) is in.
 	Game_object* find_object(int x, int y);
+	Game_object* find_world_object(int x, int y);    // Already in the world buffer.
 	void         find_nearby_objects(Game_object_map_xy& mobjxy, int x, int y, Gump* gump = nullptr);
 
 	// Show names of items clicked on.
@@ -1090,6 +1095,9 @@ private:
 	// Where the camera actor was drawn (world pixels) last frame, and the
 	// set_scrolls count then (if the view's been set since, don't follow).
 	int  follow_x = 0, follow_y = 0, follow_epoch = -1;
+	// The axes (1 x, 2 y) the view's moving along with the camera actor on:
+	// walkers are drawn in step with it there (Actor::snap_walk_offset).
+	int  walk_lock = 0;
 	int  walk_zone_w = 34, walk_zone_h = 28;    // Free zone, % of the screen.
 	int  terrain_seen = 0;    // Terrain::get_changes() the view last followed.
 	int  walk_sideways = 75;    // Smooth walking: a step left or right takes this % of the time.

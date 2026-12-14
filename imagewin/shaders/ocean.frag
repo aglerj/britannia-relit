@@ -46,8 +46,9 @@ void main() {
 	float wind_ = smoothstep(0.5, 4.5, length(wind()));
 	// How rough: a little on a still day, more in a breeze, a lot in rain
 	// and a gale.  (Steepness of each wave, so the long ones are highest.)
-	float steep = 0.022 + 0.018 * wind_ + 0.03 * weather.x + 0.045 * winter.x;
-	float chop  = 1.6;    // How much the crests are sharpened.
+	float storm = sea_storm();
+	float steep = 0.016 + 0.019 * wind_ + 0.044 * storm;
+	float chop  = mix(1.35, 1.68, storm);    // How much the crests are sharpened.
 	float h     = 0.0;
 	vec2  slope = vec2(0.0);
 	float jxx   = 0.0;
@@ -64,7 +65,8 @@ void main() {
 		float x      = r2 * 2.0 - 1.0;
 		float a      = along + sign(x) * pow(abs(x), 1.6) * mix(0.45, 1.4, fi / float(OCEAN_WAVES));
 		vec2  kd     = vec2(cos(a), sin(a));
-		float s_i    = steep * (0.55 + 0.9 * r3);
+		// In high seas put the extra energy into the longer waves.
+		float s_i    = steep * (0.55 + 0.9 * r3) * mix(1.0, mix(0.72, 1.28, smoothstep(6.0, 36.0, lambda)), storm);
 		float amp    = s_i / k;
 		float th     = dot(kd, p) * k - sqrt(GRAVITY * k) * t + r1 * 61.0;
 		float sn     = sin(th);

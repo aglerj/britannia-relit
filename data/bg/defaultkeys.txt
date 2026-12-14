@@ -123,6 +123,8 @@ Ctrl-R		quickrestore
 R		face_stats
 Alt-S		change_skin
 Ctrl-Alt-S	screenshot
+F12		screenshot		# Screenshot (to Pictures/Britannia Relit)
+Shift-F12	record_video		# Start/stop a video (to Videos/Britannia Relit)
 Ctrl-S		quicksave
 S		save_restore
 Ctrl-Alt-T	next_map_teleport

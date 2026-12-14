@@ -40,6 +40,7 @@
 #include "iwin8.h"
 #include "modmgr.h"
 #include "mouse.h"
+#include "screenframe.h"
 #include "utils.h"
 #include "voiceover.h"
 
@@ -1443,6 +1444,7 @@ bool Setup::paint() {
 	const int      lh  = win->get_display_height();
 	SDL_FRect      present{};
 	SDL_GetRenderLogicalPresentationRect(SDL_GetRenderer(win->get_screen_window()), &present);
+	Screen_frame::get().picture_rect(present);    // (Framed full screen: the picture is smaller than the screen.)
 	const int w = present.w > 0 ? int(std::lround(present.w)) : lw;
 	const int h = present.h > 0 ? int(std::lround(present.h)) : lh;
 	if (w <= 0 || h <= 0) {

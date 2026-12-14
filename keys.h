@@ -96,6 +96,9 @@ public:
 	bool DoAction(const ActionType& action, bool press) const;
 	bool HandleEvent(const SDL_Event& ev) const;
 	bool IsMotionEvent(const SDL_Event& ev) const;
+	// The screenshot and video keys only (for loops that take keys
+	// themselves, like a conversation's): true if it was one of them.
+	bool HandleCaptureEvent(const SDL_Event& ev) const;
 
 	void LoadFromFile(const char* filename);
 	void LoadFromPatch();

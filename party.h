@@ -50,7 +50,13 @@ class Party_manager : public Game_singletons {
 	std::array<Actor*, EXULT_PARTY_MAX> valid;
 	// # of valid NPC's in party.
 	size_t validcnt;
-	int    party_dir = 0;    // Way the Avatar just stepped (0-7).
+	// Recent steps, newest first. One extra tile of spacing per companion.
+	static constexpr int first_gap = 3;
+	std::array<Tile_coord, EXULT_PARTY_MAX + first_gap> trail{};
+	size_t trail_length = 0;
+	std::array<int, EXULT_PARTY_MAX> retry{};    // Avatar steps until another recovery path is allowed.
+	void follow_trail(const Tile_coord& from);
+	void follow_step(Actor* npc, int id);
 	// Formation-walking:
 	void move_followers(Actor* npc, int vindex, int dir) const;
 	int  step(Actor* npc, Actor* leader, int dir, const Tile_coord& dest) const;
@@ -168,7 +174,15 @@ public:
 	void update_party_status(Actor* npc);
 	void link_party();    // Set party's id's.
 	// Formation-walking:
-	void get_followers(int dir);
+	static constexpr int trail_gap(int party_id) {
+		return first_gap + party_id;
+	}
+	static bool can_yield(Actor* npc);
+	void get_followers(int dir, const Tile_coord& from);
+	void reset_trail() {
+		trail_length = 0;
+		retry.fill(0);
+	}
 };
 
 #endif

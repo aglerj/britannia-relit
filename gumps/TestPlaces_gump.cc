@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "effects.h"
 #include "exult.h"
 #include "font.h"
+#include "game.h"
 #include "gameclk.h"
 #include "gamewin.h"
 #include "lightrender.h"
@@ -93,6 +94,44 @@ namespace {
 			{        "The ether", 1, 2921, 2414, 0},
     };
 
+	// (Serpent Isle, likewise.)
+	const Place places_si[] = {
+			{          "Monitor", 0,  975, 2551, 0},
+			{             "Fawn", 0, 1061, 1881, 0},
+			{      "Fawn, north", 0,  950, 1720, 0},
+			{        "Moonshade", 0, 2245, 1858, 0},
+			{      "Seminarium", 0, 2386, 2085, 0},
+			{    "Sleeping Bull", 0, 1290, 2235, 0},
+			{    "Mad Mage Isle", 0, 2068, 1323, 0},
+			{  "Shamino's castle", 0, 1826,  627, 0},
+			{      "Bull Tower", 0, 1020, 2090, 0},
+			{   "Goblin village", 0,  715, 1340, 0},
+			{    "Gwani village", 0, 1160,  838, 0},
+			{   "Draygan's camp", 0, 1585, 1100, 0},
+			{  "Start: the ship", 1,  398, 2483, 1},
+			{ "Start: the beach", 1,  478, 2483, 0},
+			{      "Deep forest", 1,  600, 1900, 0},
+			{     "Gorlab swamp", 1, 1560, 1480, 0},
+			{        "Snowfield", 1, 1503,  928, 0},
+			{  "Snow mountains", 1, 1566,  940, 0},
+			{         "Icebergs", 1,  672,  546, 0},
+			{         "Icy sea", 1,  607,  287, 0},
+			{         "Ice cave", 1, 1432,  735, 0},
+			{   "Furnace, lava", 1, 1500, 2580, 0},
+			{  "Moonshade meadow", 1, 2208, 1763, 0},
+			{      "Dream world", 1, 2918, 1079, 0},
+    };
+
+	// The places of the game that's running.
+	const Place* Places(int& count) {
+		if (GAME_SI) {
+			count = int(std::size(places_si));
+			return places_si;
+		}
+		count = int(std::size(places_bg));
+		return places_bg;
+	}
+
 	constexpr int col_w   = 104;    // Width of a place's button.
 	constexpr int col_gap = 4;
 	constexpr int columns = 3;
@@ -118,8 +157,10 @@ TestPlaces_gump::TestPlaces_gump() : Modal_gump(nullptr, -1) {
 	common.push_back(std::make_unique<TestPlaces_button>(this, &TestPlaces_gump::close, "Close", width - left - 50, yForRow(0), 50));
 	// The places, a column at a time.
 	int count[2] = {0, 0};
-	for (int i = 0; i < int(std::size(places_bg)); i++) {
-		const Place& p   = places_bg[i];
+	int          total = 0;
+	const Place* list  = Places(total);
+	for (int i = 0; i < total; i++) {
+		const Place& p   = list[i];
 		const int    n   = count[p.page]++;
 		const int    col = n / rows;
 		const int    row = n % rows;
@@ -191,8 +232,9 @@ TestPlaces_gump::TestPlaces_gump() : Modal_gump(nullptr, -1) {
 TestPlaces_gump::~TestPlaces_gump() = default;
 
 void TestPlaces_gump::go_to(int index) {
-	const Place& p = places_bg[index];
-	chosen         = Tile_coord(p.tx, p.ty, p.tz);
+	int          total = 0;
+	const Place& p     = Places(total)[index];
+	chosen             = Tile_coord(p.tx, p.ty, p.tz);
 	done           = true;
 }
 

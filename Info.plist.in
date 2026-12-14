@@ -26,6 +26,10 @@
 	<string>NSApplication</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 1998-2025 The Exult Team</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Videos you record in the game (Shift-F12) carry your microphone on their own sound track.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>When a webcam's microphone is asleep as a video starts recording (Shift-F12), the camera is opened for a moment to wake it. No pictures are kept.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>LSMinimumSystemVersionByArchitecture</key>

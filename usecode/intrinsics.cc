@@ -3263,6 +3263,9 @@ USECODE_INTRINSIC(fade_palette_sleep) {
 		Audio::get_ptr()->start_music(Audio::game_music(31));
 		gclock->reset_palette();
 	}
+	if (Sleep_lapse::take_fade(inout != 0)) {
+		return no_ret;    // Sleeping: the night goes by in view instead.
+	}
 	gwin->get_pal()->fade(cycles, inout);
 	return no_ret;
 }

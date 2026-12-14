@@ -47,6 +47,7 @@
 #include "items.h"
 #include "mouse.h"
 #include "palette.h"
+#include "screenframe.h"
 
 #include <cstring>
 #include <iostream>
@@ -297,11 +298,11 @@ void VideoOptions_gump::rebuild_dynamic_buttons() {
 			std::max(get_button_pos_for_label(Strings::Resolution_()), get_button_pos_for_label(Strings::WindowSize_())),
 			get_button_pos_for_label(Strings::DisplayMode_()));
 #if !defined(SDL_PLATFORM_MACOS) && !defined(SDL_PLATFORM_IOS) && !defined(ANDROID)
-	const char* current_mode_label = fullscreen ? Strings::currentmode_() : Strings::currentsize_();
+	const char* current_mode_label = whole_screen() ? Strings::currentmode_() : Strings::currentsize_();
 	current_mode_pos               = std::max(current_mode_pos, get_button_pos_for_label(current_mode_label));
 #endif
 
-	const auto&  resolutionsref = fullscreen ? resolutions : win_resolutions;
+	const auto&  resolutionsref = whole_screen() ? resolutions : win_resolutions;
 	const uint32 current_res    = resolution;
 
 	std::vector<std::string> restext;
@@ -363,7 +364,7 @@ void VideoOptions_gump::rebuild_dynamic_buttons() {
 	// Settings label
 	ResizeWidthToFitText(Strings::Samesettingsforwindow());
 #if !defined(SDL_PLATFORM_MACOS) && !defined(SDL_PLATFORM_IOS) && !defined(ANDROID)
-	ResizeWidthToFitText(fullscreen ? Strings::currentmode_() : Strings::currentsize_());
+	ResizeWidthToFitText(whole_screen() ? Strings::currentmode_() : Strings::currentsize_());
 #endif
 
 	HorizontalArrangeWidgets(tcb::span(buttons.data() + id_apply, 3));
@@ -496,13 +497,15 @@ VideoOptions_gump::VideoOptions_gump() : Modal_gump(nullptr, -1), startup_fill_m
 		}
 	}
 
-	const std::vector<std::string> enabledtext = {Strings::Disabled(), Strings::Enabled()};
+	// (Framed: the screen's filled, the picture keeps its window's size.)
+	const std::vector<std::string> enabledtext = {Strings::Disabled(), Strings::Enabled(), "Framed"};
 
 	fullscreen = gwin->get_win()->is_fullscreen();
+	framed = o_framed = Screen_frame::wanted();
 #if !defined(SDL_PLATFORM_IOS) && !defined(ANDROID)
 	buttons[id_fullscreen] = std::make_unique<VideoTextToggle>(
-			this, &VideoOptions_gump::toggle_fullscreen, enabledtext, fullscreen, get_button_pos_for_label(Strings::FullScreen_()),
-			yForRow(0), 74);
+			this, &VideoOptions_gump::toggle_fullscreen, enabledtext, fullscreen ? (framed ? 2 : 1) : 0,
+			get_button_pos_for_label(Strings::FullScreen_()), yForRow(0), 74);
 #endif
 	config->value("config/video/share_video_settings", share_settings, false);
 
@@ -562,6 +565,8 @@ void VideoOptions_gump::save_settings() {
 			return;
 		}
 	}
+	// (The window reads this when it's made.)
+	config->set("config/video/fullscreen_frame", framed ? "yes" : "no", false);
 	gwin->resized(
 			resx, resy, fullscreen != 0, gw, gh, scaling + 1, scaler, fill_mode,
 			fill_scaler == 2   ? Image_window::SDLScaler
@@ -581,6 +586,7 @@ void VideoOptions_gump::save_settings() {
 		gh   = get_height(o_game_resolution);
 		bool o_fullscreen;
 		config->value("config/video/fullscreen", o_fullscreen, true);
+		config->set("config/video/fullscreen_frame", o_framed ? "yes" : "no", false);
 		if (fullscreen != o_fullscreen) {    // use old settings from the config
 			setup_video(o_fullscreen, TOGGLE_FULLSCREEN);
 		} else {
@@ -609,6 +615,7 @@ void VideoOptions_gump::save_settings() {
 		o_fill_mode       = fill_mode;
 		o_fill_scaler     = fill_scaler;
 		o_share_settings  = share_settings;
+		o_framed          = framed;
 	}
 
 	// Applying settings above re-runs the game clock's palette logic, so
@@ -632,7 +639,7 @@ void VideoOptions_gump::paint() {
 #if !defined(SDL_PLATFORM_MACOS) && !defined(SDL_PLATFORM_IOS) && !defined(ANDROID)
 	const uint32      real_res      = make_resolution(gwin->get_win()->get_display_width(), gwin->get_win()->get_display_height());
 	const std::string real_res_text = resolutionstring(real_res);
-	const char*       current_mode_label = fullscreen ? Strings::currentmode_() : Strings::currentsize_();
+	const char*       current_mode_label = whole_screen() ? Strings::currentmode_() : Strings::currentsize_();
 	int               current_mode_value_x
 			= x
 			  + std::max(
@@ -646,7 +653,7 @@ void VideoOptions_gump::paint() {
 	}
 #endif
 #if !defined(SDL_PLATFORM_IOS) && !defined(ANDROID)
-	const char* resolution_label = fullscreen ? Strings::DisplayMode_() : Strings::WindowSize_();
+	const char* resolution_label = whole_screen() ? Strings::DisplayMode_() : Strings::WindowSize_();
 #else
 	const char* resolution_label = Strings::Resolution_();
 #endif

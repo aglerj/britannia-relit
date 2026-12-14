@@ -107,6 +107,7 @@ const struct Action {
 		{         "CLOSE_GUMPS",         ActionCloseGumps,           nullptr, 0x807,    Action::dont_show,         NONE, false,  true,  true, false},
 		{       "CLOSE_OR_MENU",        ActionCloseOrMenu,           nullptr, 0x808,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{          "SCREENSHOT",         ActionScreenshot,           nullptr, 0x809,  Action::normal_keys,         NONE,  true,  true,  true, false},
+		{        "RECORD_VIDEO",        ActionRecordVideo,           nullptr, 0x866,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{           "GAME_MENU",           ActionMenuGump,           nullptr, 0x80a,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{       "OLD_FILE_GUMP",        ActionOldFileGump,           nullptr, 0x80b,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{   "SCALEVAL_INCREASE",   ActionScalevalIncrease,           nullptr, 0x80c, Action::mapedit_keys,         NONE,  true,  true,  true, false},
@@ -117,6 +118,7 @@ const struct Action {
 		{  "TOGGLE_HD_LIGHTING",   ActionToggleHdLighting,           nullptr, 0x861,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{    "LIGHTING_OPTIONS",    ActionLightingOptions,           nullptr, 0x862,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{                 "CRT",                ActionCrt,           nullptr, 0x864,  Action::normal_keys,         NONE,  true,  true,  true, false},
+		{            "PARALLAX",           ActionParallax,           nullptr, 0x865,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{         "TEST_WINDOW",         ActionTestWindow,           nullptr, 0x863,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{          "DEBUG_VIEW",          ActionDebugView,           nullptr, 0x863,  Action::normal_keys,         NONE,  true,  true,  true, false},
 
@@ -388,6 +390,21 @@ bool KeyBinder::HandleEvent(const SDL_Event& ev) const {
 	}
 
 	return false;
+}
+
+bool KeyBinder::HandleCaptureEvent(const SDL_Event& ev) const {
+	auto sdlkey_index = TranslateEvent(ev);
+	if (sdlkey_index == bindings.end()) {
+		return false;
+	}
+	const ActionType& act = sdlkey_index->second;
+	if (act.action->func != ActionScreenshot && act.action->func != ActionRecordVideo) {
+		return false;
+	}
+	if (ev.type == SDL_EVENT_KEY_DOWN) {
+		act.action->func(act.params);
+	}
+	return true;
 }
 
 bool KeyBinder::IsMotionEvent(const SDL_Event& ev) const {

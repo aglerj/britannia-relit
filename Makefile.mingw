@@ -612,6 +612,8 @@ install: $(EXEC)
 	cp $(RELIT_DATA) $(U7PATH)/data
 	mkdir -p $(U7PATH)/data/luts
 	cp data/luts/*.cube $(U7PATH)/data/luts
+	mkdir -p $(U7PATH)/data/frame
+	cp data/frame/*.png $(U7PATH)/data/frame
 	mkdir -p $(U7PATH)/data/relit_sounds
 	cp data/relit_sounds/*.ogg data/relit_sounds/LICENSE.txt $(U7PATH)/data/relit_sounds
 	mkdir -p $(U7PATH)/data/relit_sounds/ambient
@@ -628,6 +630,8 @@ debug: $(EXEC)
 	cp $(RELIT_DATA) $(U7PATH)/data
 	mkdir -p $(U7PATH)/data/luts
 	cp data/luts/*.cube $(U7PATH)/data/luts
+	mkdir -p $(U7PATH)/data/frame
+	cp data/frame/*.png $(U7PATH)/data/frame
 	mkdir -p $(U7PATH)/data/relit_sounds
 	cp data/relit_sounds/*.ogg data/relit_sounds/LICENSE.txt $(U7PATH)/data/relit_sounds
 	mkdir -p $(U7PATH)/data/relit_sounds/ambient

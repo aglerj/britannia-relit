@@ -71,6 +71,10 @@ void Image_buffer8::copy(
 		if (gbits) {
 			std::memmove(gbits + to_offset + delta, gbits + from_offset + delta, srcw * sizeof(uint32));
 			std::memmove(nbits + to_offset + delta, nbits + from_offset + delta, srcw * sizeof(uint32));
+			if (tree_front) {
+				std::memmove(tree_front + to_offset + delta, tree_front + from_offset + delta, srcw * sizeof(uint32));
+				std::memmove(tree_seen + to_offset + delta, tree_seen + from_offset + delta, srcw * sizeof(uint32));
+			}
 		}
 	}
 }

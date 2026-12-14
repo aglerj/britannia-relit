@@ -127,6 +127,8 @@ Alt-Q		quit
 Ctrl-R		quickrestore
 R		face_stats
 Ctrl-Alt-S	screenshot
+F12		screenshot		# Screenshot (to Pictures/Britannia Relit)
+Shift-F12	record_video		# Start/stop a video (to Videos/Britannia Relit)
 Ctrl-S		quicksave
 Alt-S		change_skin
 S		save_restore

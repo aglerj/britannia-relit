@@ -32,6 +32,7 @@
 #include "paths.h"
 #include "ready.h"
 #include "schedule.h"
+#include "screenframe.h"
 #include "shapeinf.h"
 #include "ucmachine.h"
 #include "weaponinf.h"
@@ -296,6 +297,7 @@ namespace {
 		l.logical_height = win->get_display_height();
 		SDL_FRect present{};
 		SDL_GetRenderLogicalPresentationRect(SDL_GetRenderer(win->get_screen_window()), &present);
+		Screen_frame::get().picture_rect(present);    // (Framed full screen: the picture is smaller than the screen.)
 		l.width   = present.w > 0 ? int(std::lround(present.w)) : l.logical_width;
 		l.height  = present.h > 0 ? int(std::lround(present.h)) : l.logical_height;
 		l.ratio_x = l.width / float(std::max(1, l.logical_width));

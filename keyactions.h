@@ -33,6 +33,7 @@ void ActionMenuGump(const int* params);
 void ActionOldFileGump(const int* params);
 
 void ActionScreenshot(const int* params);
+void ActionRecordVideo(const int* params);
 void ActionRepaint(const int* params);
 void ActionScalevalIncrease(const int* params);
 void ActionScalevalDecrease(const int* params);
@@ -42,6 +43,7 @@ void ActionFullscreen(const int* params);
 void ActionToggleHdLighting(const int* params);
 void ActionLightingOptions(const int* params);
 void ActionCrt(const int* params);
+void ActionParallax(const int* params);
 void ActionTestWindow(const int* params);
 void ActionDebugView(const int* params);
 

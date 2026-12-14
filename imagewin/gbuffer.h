@@ -62,7 +62,8 @@
  *          drake (likewise, green: crimson eyes, a red belly); 11 = gold (no
  *          light of its own: a metal sheen, glints flashing); 12 =
  *          leaves whose shadow falls whole, not dappled (palms, cacti;
- *          no light of its own); 16-255 =
+ *          no light of its own); 13 timber, 14 masonry, 15 walls with mixed
+ *          materials (Hd_object_table::Finish, no emission); 16-255 =
  *          magic aura of hue (A - 16) / 240.
  */
 namespace Gbuf {
@@ -93,8 +94,11 @@ namespace Gbuf {
 		Polished = 10,  // Polished floors: lights are mirrored in them.
 		Cave     = 11,  // A cave's rock walls: water seeps down them, crystals glint in them.
 		Track    = 12,  // A road's ruts: as sand, and puddles freeze in them.
-		Stone    = 13   // Rocks, boulders, mountains: rounded, as Organic, but
+		Stone    = 13,  // Rocks, boulders, mountains: rounded, as Organic, but
 						// solid: their shadows aren't dappled, as leaves' are.
+		Snow     = 14,  // Ground that's snow or ice in its art (Serpent Isle's
+						// north): takes footprints, glitters; no moss or puddles.
+		Lava     = 15   // Molten surface. The upper four bits are flags.
 	};
 
 	constexpr uint32 pack(int zfront, int zback, uint8 flags, uint8 material) {
@@ -116,6 +120,10 @@ namespace Gbuf {
 	constexpr uint8 Dusted = 0x80;
 	// In the material byte: snow lies thick on it (pines).
 	constexpr uint8 Laden = 0x40;
+	// On Person only, snow never settles. Reuse those two material bits
+	// for the party and the separate sprite drawn in the hand.
+	constexpr uint8 Party = 0x80;
+	constexpr uint8 Held  = 0x40;
 	// In the material byte: an authored coast (not a wide river or pond).
 	constexpr uint8 Coastal = 0x20;
 	// In the material byte: a thin thing held up well off the ground (a
@@ -159,6 +167,50 @@ struct Gbuf_stamp {
 	// edge), only drawn at the top's height.
 	bool shoulder_east  = false;
 	bool shoulder_south = false;
+	// The box holds a slope, not a block (a mountain's side, drawn as one):
+	// from its top along one side down to the ground along the other, the
+	// way(s) it falls.  With two ways it's a corner: an outer one (the lower
+	// of the two slopes: a hip), or an inner one (the higher: a valley).
+	enum Ramp : uint8 {
+		Ramp_east  = 1,
+		Ramp_west  = 2,
+		Ramp_south = 4,
+		Ramp_north = 8,
+		Ramp_inner = 16
+	};
+	uint8 ramp = 0;
+	// How far its art rises (world units): its top edge is drawn that much
+	// up the screen.  (The box may be taller: level with the tops beside it.)
+	int ramp_rise = 0;
+	// Where in the world (pixels) the box's X and Y 0 are, so the line a
+	// slope's foot and brow are lit along wanders the same way from one
+	// piece to the next, not ruled straight along the pieces' edges.
+	int ramp_ox = 0;
+	int ramp_oy = 0;
+
+	// Smooth noise over the world's pixels, 0-1, a lump about 20 across.
+	static float ramp_noise(int wx, int wy) {
+		constexpr int cell = 20;
+		auto          at   = [](int i, int j) {
+            uint32 v = uint32(i) * 0x9e3779b1u ^ uint32(j) * 0x85ebca77u;
+            v ^= v >> 15;
+            v *= 0x2c1b3c6du;
+            v ^= v >> 12;
+            return float(v & 0xffffu) / 65535.0f;
+		};
+		auto floor_div = [](int a, int b) {
+			return a >= 0 ? a / b : -((-a + b - 1) / b);
+		};
+		const int   i = floor_div(wx, cell);
+		const int   j = floor_div(wy, cell);
+		float       u = float(wx - i * cell) / cell;
+		float       v = float(wy - j * cell) / cell;
+		u             = u * u * (3 - 2 * u);
+		v             = v * v * (3 - 2 * v);
+		const float a = at(i, j) + (at(i + 1, j) - at(i, j)) * u;
+		const float b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * u;
+		return a + (b - a) * v;
+	}
 	// Glow for the normal plane (see above).
 	uint8 glow = 0;
 	uint8 glow_kind = 0;    // (See above.)
@@ -241,12 +293,87 @@ struct Gbuf_stamp {
 		}
 	}
 
+	// A slope's pixels (see 'ramp').  Each is where the line of sight meets
+	// the slope: how far up it (0 at its foot, 1 at its top) follows from
+	// where on the screen it is, along X for a slope falling east or west,
+	// along Y for one falling south or north.  A corner takes the lower of
+	// its two slopes (outer) or the higher (inner), rounded where they meet;
+	// the slope rounds over into the level top and out onto the ground, so
+	// neither shows as a crease.
+	void stamp_ramp(uint32* g, uint32* nrm, int x, int y, int n) const {
+		const float w    = float(xb - xa);
+		const float d    = float(yb - ya);
+		const float rise = float(std::clamp(ramp_rise > 0 ? ramp_rise : zb - za, 1, int(std::min(w, d)) - 1));
+		const float h    = float(zb - za);
+		// How far up the slope, by the screen: the art's foot is drawn on the
+		// ground (za up the screen), its top edge 'rise' higher.
+		const bool  has_x = (ramp & (Ramp_east | Ramp_west)) != 0;
+		const bool  has_y = (ramp & (Ramp_south | Ramp_north)) != 0;
+		const float sy    = float(y + za);
+		float       fy    = 0;
+		float       ny    = 0;
+		if (ramp & Ramp_south) {
+			fy = (float(yb) - sy) / (d + rise);
+			ny = h / d;
+		} else if (ramp & Ramp_north) {
+			fy = (sy - float(ya)) / (d - rise);
+			ny = -h / d;
+		}
+		const bool inner = (ramp & Ramp_inner) != 0;
+		for (int i = 0; i < n; ++i) {
+			const float sx = float(x + i + za);
+			float       fx = 0;
+			float       nx = 0;
+			if (ramp & Ramp_east) {
+				fx = (float(xb) - sx) / (w + rise);
+				nx = h / w;
+			} else if (ramp & Ramp_west) {
+				fx = (sx - float(xa)) / (w - rise);
+				nx = -h / w;
+			}
+			float f;
+			float ax = 1;    // How much of each slope's lie is the surface's here.
+			float ay = 1;
+			if (!has_x) {
+				f  = fy;
+				ax = 0;
+			} else if (!has_y) {
+				f  = fx;
+				ay = 0;
+			} else {
+				// (Rounded over a fifth of the slope where the two meet.)
+				const float k = std::clamp(0.5f + (fy - fx) / 0.4f, 0.0f, 1.0f);    // 1: X's is the lower.
+				const float s = k * k * (3 - 2 * k);
+				ax            = inner ? 1 - s : s;
+				ay            = 1 - ax;
+				f             = inner ? std::max(fx, fy) : std::min(fx, fy);
+			}
+			f = std::clamp(f, 0.0f, 1.0f);
+			// (Rounding over at the brow, out at the foot: steepest halfway
+			// down.  Both lines wander a little.)
+			const float wob = 0.3f * (ramp_noise(ramp_ox + int(sx), ramp_oy + int(sy)) - 0.5f);
+			auto        ease = [](float v) {
+                v = std::clamp(v, 0.0f, 1.0f);
+                return v * v * (3 - 2 * v);
+			};
+			const float lie = ease((f + wob) / 0.5f) * ease((1 - f - wob) / 0.55f);
+			const int   t   = za + int(std::lround(f * h));
+			g[i]             = Gbuf::pack(t, za, (flags & ~Gbuf::Face_mask) | Gbuf::Face_top, material);
+			nrm[i]           = Gbuf::pack_normal(lie * ax * nx, lie * ay * ny, 1.0f)
+							   | ((xb - (x + i)) + (yb - y) >= glow_min_e ? (uint32(glow) << 16) | (uint32(glow_kind) << 24) : 0);
+		}
+	}
+
 	// Record 'n' pixels starting at screen (x, y) into the surface plane 'g'
 	// and normal plane 'nrm' (each pointing at the pixel for (x, y)).
 	void stamp(uint32* g, uint32* nrm, int x, int y, int n) const {
 		if (mode == Constant) {
 			std::fill_n(g, n, value);
 			std::fill_n(nrm, n, normal);
+			return;
+		}
+		if (ramp != 0 && zb > za && xb > xa && yb > ya) {
+			stamp_ramp(g, nrm, x, y, n);
 			return;
 		}
 		const int   ts  = yb - y;    // Ray leaves through the south face.

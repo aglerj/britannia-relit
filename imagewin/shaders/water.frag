@@ -202,7 +202,8 @@ float shore_phase(vec2 p, float d, float t) {
 	// Wave spacing compresses towards the beach. One phase runs from the
 	// offshore swell through the breaker to the wash at distance zero.
 	float travel = d / 54.0 + 0.35 * (1.0 - exp(-max(d, 0.0) / 16.0));
-	return TAU * travel + t * 1.05 + noise(p * 0.009) * 1.2 + noise(p * 0.035 + 9.0) * 0.35;
+	return TAU * travel + t * 1.05 + noise(p * 0.009) * 1.9 + noise(p * 0.035 + 9.0) * 0.82
+		 + 0.24 * sin(dot(p, vec2(0.052, 0.037)) + t * 0.39);
 }
 
 // A fast incoming wash, then a longer draining sheet. Phase zero here is
@@ -252,6 +253,96 @@ float current_froth(vec2 p, vec2 dir) {
 	return smoothstep(0.59, 0.79, strands) * smoothstep(0.35, 0.70, noise(p * 0.075 + 27.0)) * holes;
 }
 
+// A print is stored on the walker's centre line. Offset successive
+// steps to the left and right, just as on snow. Work in unprojected
+// view coordinates so that both prints and ripples stay on the ground.
+vec2 foot_offset(vec4 step_, vec2 forward) {
+	return vec2(-forward.y, forward.x) * (1.65 * sign(step_.w));
+}
+
+// The sole compresses loose sand, with a shallower arch between toe
+// and heel. The small lip facing the light catches it. The ground's
+// own illumination supplies the colour, including shadows and lamps.
+float sand_tracks(vec2 p, float moisture, float desert) {
+	float depth = 0.0;
+	float rim = 0.0;
+	for (int i = 0; i < int(counts.w + 0.5); ++i) {
+		vec4 stamp = prints[i];
+		vec2 delta = p - stamp.xy;
+		if (dot(delta, delta) > 25.0) {
+			continue;
+		}
+		float age = abs(stamp.w);
+		float life = mix(4.0, 6.0, moisture);
+		float fade = 1.0 - smoothstep(0.35 * life, life, age);
+		if (desert > 0.0 && fx_wind()) {
+			// A drifting edge fills the sole from the windward side.
+			// Damp sand clings to the impression and moves more slowly.
+			float fill = desert * (1.0 - moisture);
+			float speed = 0.17 + 0.135 * winter.x;
+			float front = dot(delta, normalize(wind())) * 0.105 + 0.18 * noise((p + env2.zw) * 0.76);
+			float covered = smoothstep(0.14 + front, 0.78 + front, age * speed);
+			fade = mix(fade, (1.0 - covered) * (1.0 - smoothstep(4.0, 5.9, age)), fill);
+		}
+		vec2 dir = vec2(cos(stamp.z), sin(stamp.z));
+		delta -= foot_offset(stamp, dir);
+		vec2 side = vec2(-dir.y, dir.x);
+		vec2 uv = vec2(dot(delta, dir), dot(delta, side));
+		vec2 toe = (uv - vec2(0.9, 0.0)) / vec2(1.63, 1.18);
+		vec2 heel = (uv + vec2(1.38, 0.0)) / vec2(1.04, 0.92);
+		vec2 local = dot(toe, toe) < dot(heel, heel) ? toe : heel;
+		float d = length(local);
+		depth = max(depth, fade * (1.0 - smoothstep(0.55, 1.23, d)));
+		float sun = max(0.0, dot(dir * local.x + side * local.y, key_dir().xy));
+		rim = max(rim, fade * sun * (1.0 - smoothstep(0.0, 0.45, abs(d - 1.2))));
+	}
+	float pressing = mix(0.45, 0.63, moisture) + 0.20 * desert;
+	return 1.0 - pressing * depth + 0.32 * rim * (1.0 - depth);
+}
+
+// A step displaces the reflected image (xy). Keep the bright crests
+// and shaded troughs (zw) separate so a footfall still reads in rain.
+vec4 step_rings(vec2 p, int mat) {
+	vec4 ripple = vec4(0.0);
+	for (int i = 0; i < int(counts.w + 0.5); ++i) {
+		vec4 stamp = prints[i];
+		float age = abs(stamp.w) / 1.15;    // Paving history in collect_lights.
+		if (age >= 1.0) {
+			break;    // Newest first.
+		}
+		vec2 delta = p - stamp.xy;
+		if (dot(delta, delta) > 16.0 * 16.0) {
+			continue;
+		}
+		vec2 centre = stamp.xy + foot_offset(stamp, vec2(cos(stamp.z), sin(stamp.z)));
+		vec2 offset = p - centre;
+		float d = length(offset);
+		// The first wave spreads quickly past the boot. A smaller
+		// second crest follows as the displaced water falls back.
+		float radius = 1.3 + age * (15.0 - 4.5 * age);
+		float dist = d - radius;
+		if (dist < -6.0 || dist > 2.0) {
+			continue;
+		}
+		// The walker can hide the surface at the point of contact.
+		vec2 world = centre + env2.zw;
+		float level = street_level(world, ground_wetness(world), mat);
+		float strength = smoothstep(-0.09, 0.045, level) * (1.0 - smoothstep(0.25, 1.0, age));
+		float width = 0.59 + 0.19 * age;
+		float a = dist / width;
+		float b = (dist + 3.1) / width;
+		float first = exp(-a * a);
+		float second = 0.60 * smoothstep(0.12, 0.3, age) * exp(-b * b);
+		vec2 radial = offset / max(d, 0.01);
+		ripple.xy += radial * (a * first + b * second) * strength * 0.29;
+		float facing = 0.73 + 0.27 * dot(radial, key_dir().xy);
+		ripple.z += (first + second) * strength * facing;
+		float trough = (dist + 1.23) / (width * 1.22);
+		ripple.w += exp(-trough * trough) * strength;
+	}
+	return ripple;
+}
+
 // Rain striking shallow pools: expanding rings with radial normals.
 // Neighbouring cells let rings cross cell edges; each new drop lands at
 // a different point. Z is a faint light/dark ripple, not white foam.
@@ -260,14 +351,19 @@ vec3 puddle_rings(vec2 p, float t, float rain) {
 	if (rain < 0.01) {
 		return rings;
 	}
-	vec2 cell = floor(p / 9.0);
-	for (int y = -1; y <= 1; ++y) {
-		for (int x = -1; x <= 1; ++x) {
+	// Centres stay 1.8 texels inside a cell. Outside the nearest
+	// four cells even the closest drop is at least 6.3 texels away,
+	// beyond the largest ring (radius 3.6 plus its fading rim).
+	vec2 cell = floor(p / 9.0 - 0.5);
+	for (int y = 0; y <= 1; ++y) {
+		for (int x = 0; x <= 1; ++x) {
 			vec2 c = cell + vec2(x, y);
 			float seed = hash12(c + 13.7);
 			float life = t * (0.65 + 0.3 * seed) + seed * 19.0;
 			vec2 event = c + floor(life) * vec2(7.13, 3.71);
-			if (hash12(event + 29.0) > rain * 0.75) {
+			float threshold = hash12(event + 29.0);
+			float weight = smoothstep(threshold, threshold + 0.10, rain * 0.82);
+			if (weight == 0.0) {
 				continue;
 			}
 			float age = fract(life);
@@ -278,7 +374,7 @@ vec3 puddle_rings(vec2 p, float t, float rain) {
 			float width = 0.22 + age * 0.2;
 			float q = (d - radius) / width;
 			float fade = smoothstep(0.0, 0.07, age) * (1.0 - age) * (1.0 - age);
-			float ring = exp(-q * q) * fade;
+			float ring = exp(-q * q) * fade * weight;
 			rings.xy += off / max(d, 0.01) * q * ring * 0.22;
 			rings.z += q * ring;
 		}
@@ -631,14 +727,10 @@ vec2 ray_drift(vec3 N) {
 	return clamp((r.xy - r.z) / r.z + 2.0, vec2(-3.0), vec2(3.0));
 }
 
-// Water at gp (the surface at height 0) with normal N.  (Its ray stays
-// the level one's: the ripples only tilt the sky it sees.)
-vec3 reflection(vec2 gp, vec3 N, bool actors, float phase, int steps, float stride, out float found) {
-	return reflection(gp, 0.0, -1.0, N, vec2(0.0), actors, phase, steps, stride, 1000.0, 80.0, found);
-}
-
-vec3 reflection(vec2 gp, vec3 N, bool actors, out float found) {
-	return reflection(gp, N, actors, 0.0, 64, 1.25, found);
+// Ground reflections start at the height of the reflecting surface.
+// Include people, even on a raised street.
+vec3 floor_reflection(vec2 gp, float z, vec3 N, vec2 drift, float phase, int steps, float stride, out float found) {
+	return reflection(gp, z, z - 1.0, N, drift, true, phase, steps, stride, 1000.0, 80.0, found);
 }
 
 
@@ -817,11 +909,197 @@ vec3 foam_over(vec3 under, vec3 T, float fresh, float reach, vec2 wp, float time
 	return mix(under, c, alpha);
 }
 
+// Gather a single diffuse bounce from the lit image before reflections.
+// Stay on the same floor and inside the room. Midpoint tests stop
+// light from crossing a wall, and people never leave coloured trails.
+vec3 indoor_bounce(vec2 gp, ivec2 gt, vec4 g) {
+	float z = g.r * 255.0;
+	vec3 P = vec3(gp + z, z);
+	if ((flags_of(g) & (ACTOR | FLOATING | UNLIT)) != 0
+		|| (material_of(g) != MAT_SOLID && material_of(g) != MAT_POLISHED)
+		|| room_kind(P.xy) != 2 || !sheltered(P)) {
+		return vec3(0.0);
+	}
+	const vec2 offsets[8] = vec2[8](
+		vec2(4, 1), vec2(-4, -1), vec2(-1, 4), vec2(1, -4),
+		vec2(7, -5), vec2(-7, 5), vec2(5, 7), vec2(-5, -7));
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < 8; ++i) {
+		vec2 q = gp + offsets[i];
+		if (!in_view(q)) {
+			continue;
+		}
+		vec4 other = texelFetch(u_gbuf, ivec2(q), 0);
+		float h = other.r * 255.0;
+		vec2 delta = offsets[i] + (h - z);
+		if ((flags_of(other) & (ACTOR | FLOATING | UNLIT)) != 0 || abs(h - z) > 9.0
+			|| dot(delta, delta) > 150.0 || room_kind(P.xy + delta) != 2 || room_kind(P.xy + 0.5 * delta) != 2) {
+			continue;
+		}
+		float mid = texelFetch(u_gbuf, ivec2(0.5 * (gp + q)), 0).r * 255.0;
+		if (mid > max(z, h) + 4.0) {
+			continue;
+		}
+		vec3 light = texture(u_lit, lit_uv(q)).rgb;
+		// Limit the contribution of a single bright flame without
+		// clipping its colour. Nearer samples have more weight.
+		float peak = max(light.r, max(light.g, light.b));
+		sum += light * (i < 4 ? 1.25 : 0.75) / (1.0 + 3.5 * peak);
+	}
+	int index = int(texelFetch(u_index, gt, 0).r * 255.0 + 0.5);
+	vec3 receiver = texelFetch(u_palette, ivec2(index, 0), 0).rgb;
+	return sum * (0.012 + 0.049 * receiver);
+}
+
+// Snow and glacier ice share a surface. Powder shifts downwind over
+// fixed plates, so gusts uncover the same cracks each time.
+bool glacier_floor(vec4 g) {
+	return material_of(g) == MAT_SNOW && (flags_of(g) & (GROUND | ACTOR | FLOATING | UNLIT | BARE)) == GROUND;
+}
+
+vec3 glacier(vec3 lit, vec2 gp, vec2 p, float z, float inland) {
+	vec2 axis = normalize(wind());
+	vec2 grain = vec2(dot(p, axis), dot(p, vec2(-axis.y, axis.x)));
+	vec2 warp = vec2(noise(p * 0.077), noise(p * 0.13 + 7.0)) - 0.5;
+	grain += 4.0 * warp;
+	float streak = noise(grain * vec2(0.055, 0.43));
+	float bed = fbm(grain * vec2(0.025, 0.081)) + 0.09 * (streak - 0.5);
+	float edge = 1.0 - smoothstep(0.5, 9.0 + 14.0 * bed, inland);
+	float gale = fx_wind() ? winter.x : 0.0;
+	float scour = bed;
+	if (fx_wind()) {
+		float travel = dot(wind_travel(), axis);
+		float gust = noise((grain - vec2(travel, 0.0)) * vec2(0.037, 0.17));
+		scour += 0.115 * gale + (gust - 0.5) * (0.075 + 0.21 * gale);
+	}
+	float powder = clamp(snow_on_ground(p) + 0.3 * weather.y, 0.0, 1.0);
+	scour -= powder * (0.23 - 0.11 * gale);
+	float compact = smoothstep(0.545, 0.76, scour);
+	float bare = max(compact, edge * smoothstep(0.16, 0.56, bed + 0.29 * edge - 0.19 * powder));
+	if (bare < 0.005) {
+		return lit;
+	}
+
+	// Approximate subsurface scattering from the lit snow. Sample
+	// farther towards the light, rejecting sprites and height breaks.
+	// Keep most of the local shading, including the hollows of prints.
+	vec2 light = key_dir().xy;
+	vec2 side = vec2(-light.y, light.x);
+	vec3 sum = lit * 2.0;
+	float weight = 2.0;
+	for (int i = 0; i < 4; ++i) {
+		vec2 offset = i == 0 ? 5.5 * light : i == 1 ? -2.0 * light : light + (i == 2 ? 3.0 : -3.0) * side;
+		vec2 q = gp + offset;
+		if (in_view(q)) {
+			vec4 g = texelFetch(u_gbuf, ivec2(q), 0);
+			if (glacier_floor(g) && abs(g.r * 255.0 - z) < 2.5) {
+				sum += textureLod(u_lit, lit_uv(q), 0.0).rgb;
+				weight += 1.0;
+			}
+		}
+	}
+	vec3 diffuse = mix(lit, sum / weight, 0.26 + 0.49 * edge);
+	float depth = (0.36 + 0.94 * edge) * (0.8 + 0.52 * bed + 0.3 * warp.x);
+	vec3 ice = diffuse * exp(-vec3(1.02, 0.42, 0.155) * depth);
+	// A thin lip transmits more blue-green light than the deep face.
+	float rim = exp(-0.49 * inland);
+	ice += diffuse * vec3(0.08, 0.34, 0.38) * rim;
+	float crack = fracture((p + 3.2 * warp) * vec2(0.037, 0.055));
+	float split = (0.34 + 0.66 * edge) * smoothstep(-0.34, 0.17, warp.y);
+	float seam = 1.0 - smoothstep(0.0, 0.036, crack);
+	float lip = 1.0 - smoothstep(0.0, 0.031, abs(crack - 0.05));
+	ice *= 1.0 - 0.39 * seam * split;
+	ice += diffuse * (vec3(0.42, 0.37, 0.26) * lip * split + 0.12 * smoothstep(0.67, 0.97, streak));
+	return mix(lit, ice, bare);
+}
+
+// A slow shared current, with a different roll and heave for each
+// floe. Leave room inside the cell for its whole swing and skirt.
+vec3 drift_ice(vec3 water, vec3 E, vec2 wp, float time, float pack) {
+	vec2 current = vec2(0.19, 0.075) * time;
+	if (fx_wind()) {
+		current += 0.085 * wind_travel();
+	}
+	// Stagger the rows so a straight coast doesn't pick out a line
+	// of equally spaced floes. Transform back before the upward roll.
+	const mat2 grid = mat2(0.8, 0.6, -0.6, 0.8);
+	vec2 q = grid * (wp - current) / 20.0;
+	q.x += hash12(vec2(floor(q.y), 27.1));
+	vec2 cell = floor(q);
+	float seed = hash12(cell);
+	if (seed < 0.23) {
+		return water;
+	}
+	float size = hash12(cell + 14.3);
+	float radius = 1.08 + 2.85 * size * size;
+	vec2 jitter = vec2(hash12(cell + 3.1), hash12(cell + 8.3)) - 0.5;
+	float phase = time * (0.53 + 0.41 * size) + 6.28 * seed;
+	float heave = sin(phase);
+	vec2 r = (fract(q) - 0.5) * 20.0 - (10.0 - 6.0 * size) * jitter;
+	r = transpose(grid) * r;
+	r -= vec2(1.13 * cos(0.69 * phase + seed), 0.64 * heave);
+	float angle = seed * 9.0 + 0.36 * sin(phase * 0.43) + 0.08 * heave;
+	vec2 f = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * r;
+	f.y *= 1.36 + 0.36 * jitter.y + 0.12 * cos(phase);
+	float d = max(max(abs(f.x), abs(f.y)), max(abs(f.x + f.y) * 0.67, abs(f.x - f.y) * 0.81));
+	d += 0.36 * (noise(f * 1.3 + seed * 31.0) - 0.5) - radius;
+	float skirt = 1.0 - smoothstep(-0.2, 1.1, d);
+	float cover = 1.0 - smoothstep(-0.42, 0.15, d);
+	float top = 1.0 - smoothstep(-1.22, -0.34, d + 0.21 * r.y + 0.12 * heave);
+	vec3 cap = vec3(0.23, 0.34, 0.41) * (0.87 + 0.24 * seed + 0.1 * heave);
+	vec3 ice = E * mix(vec3(0.036, 0.112, 0.16), cap, top);
+	vec3 below = water * 0.46 + E * vec3(0.009, 0.039, 0.05);
+	return mix(water, mix(mix(water, below, skirt), ice, cover), pack);
+}
+
+// The seabed stays in the world. The surface bends the view of it, while
+// current bends the tips of the eelgrass and leaves its roots in place.
+vec3 tidal_bed(vec3 sand, vec3 light, vec2 p, float time) {
+	float patchiness = noise(p * 0.044 + 7.3);
+	// Offset the rows and bend them around sand pockets. Fade before
+	// the cell boundary, including the shadow and the longest blades.
+	vec2 grid = p + 2.8 * vec2(patchiness, noise(p * 0.056 + 18.1));
+	grid.x += 8.0 * hash11(floor(grid.y / 10.0));
+	vec2 cell = floor(grid / 10.0);
+	vec2 seed = vec2(hash12(cell), hash12(cell + 19.7));
+	vec2 local = grid - (cell + 0.5) * 10.0;
+	float border = 1.0 - smoothstep(4.0, 5.0, max(abs(local.x), abs(local.y)));
+	vec2 q = local - (seed - 0.5) * 4.1;
+	float tilt = (seed.y - 0.5) * 0.54;
+	vec2 r = vec2(q.x + tilt * q.y, q.y - tilt * q.x);
+	r *= vec2(0.94, 1.24 + 0.46 * seed.y);
+	float radius = 0.8 + 2.05 * hash12(cell + 6.7) + 0.55 * (noise(p * 0.72) - 0.5);
+	float rock = max(abs(r.x), max(abs(r.y), 0.77 * abs(r.x) + 0.60 * abs(r.y))) - radius;
+	float cluster = border * smoothstep(0.42, 0.73, patchiness + 0.32 * (seed.y - 0.5));
+	float shade = 1.0 - smoothstep(-0.2, 0.65, rock - 0.24 * (q.y + q.x));
+	float face = 1.0 - smoothstep(-0.45, 0.14, rock + 0.32 * q.y);
+	vec3 stone = light * mix(vec3(0.038, 0.052, 0.045), vec3(0.21, 0.18, 0.125), face * (0.51 + 0.49 * seed.y));
+	sand = mix(sand * (1.0 - 0.5 * shade * cluster), stone, cluster * (1.0 - smoothstep(-0.22, 0.27, rock)));
+
+	float grass = border * (1.0 - smoothstep(0.28, 0.56, patchiness)) * smoothstep(0.08, 0.46, seed.x);
+	if (grass > 0.0) {
+		float blade = 0.0;
+		float sway = sin(time * 1.26 + dot(cell, vec2(0.71, 0.47)));
+		for (int k = -1; k <= 1; ++k) {
+			float side = float(k);
+			float h = (1.7 - q.y) / (3.3 + 1.4 * fract(seed.x * 5.0 + side * 0.32));
+			float x = q.x - side * (0.42 + 0.94 * h) - (0.74 * sway + tilt) * h * h;
+			float width = mix(0.68, 0.16, clamp(h, 0.0, 1.0));
+			blade = max(blade, (1.0 - smoothstep(width * 0.35, width + 0.17, abs(x)))
+							 * smoothstep(-0.03, 0.11, h) * (1.0 - smoothstep(0.79, 1.0, h)));
+		}
+		sand = mix(sand, light * vec3(0.027, 0.094, 0.024), grass * blade);
+	}
+	return sand;
+}
+
 void main() {
 	vec2  gp       = view_rect.xy + v_uv * view_rect.zw;    // Game texels.
-	ivec2 gt       = ivec2(floor(gp));
+	// (The scene's texel drawn here: a swaying tree's is a part of a texel off.)
+	ivec2 gt       = ivec2(floor(swayed(u_index, gp)));
 	vec2  wp       = gp + env2.zw;    // In the world: waves stay put as the view scrolls.
-	vec3  lit      = texture(u_lit, v_uv).rgb;
+	vec4  surface  = texture(u_lit, v_uv);
+	vec3  lit      = surface.rgb;
 	if (sea_info.z > 8.5 && sea_info.z < 9.5) {    // (Debug: 9 the ships' wakes, wake.frag: height as grey, tumbling crests red.)
 		vec4 WD = sea_smooth(u_wake, gp);
 		o_color = vec4(vec3(0.5 + 2.0 * WD.r) + vec3(max(WD.a - 1.0, 0.0), 0.0, 0.3 * min(WD.a, 1.0)), 1.0);
@@ -882,6 +1160,7 @@ void main() {
 		}
 	}
 	float surf_sea = open_ * coast;
+	float storm = sea_storm();
 	vec2 flow = current.rg * 255.0 - 128.0;
 	flow = length(flow) > 1.0 ? normalize(flow) : vec2(0.0);
 	// Gently align with the bank, preserving the downstream sign of the
@@ -890,7 +1169,8 @@ void main() {
 	bank_flow *= dot(bank_flow, flow) < 0.0 ? -1.0 : 1.0;
 	flow = mix(flow, bank_flow, (1.0 - smoothstep(1.0, 7.0, sd)) * 0.35 * river);
 	flow = length(flow) > 0.01 ? normalize(flow) : vec2(0.0);
-	vec3  white    = sky.rgb + bounce.rgb + key_light_up();    // Light on foam.
+	float through_cloud = texelFetch(u_mask, gt, 0).a;
+	vec3  white    = sky.rgb + bounce.rgb + key_light_up() * through_cloud;    // Light on foam.
 	// The sea near the shore as simulated (sea.glsl): its surface, flow and
 	// bed here, its foam, and how deep the water is.
 	bool  sim    = sea_info.x > 0.5;
@@ -903,6 +1183,9 @@ void main() {
 		// The beach: wet sand along the waterline, and sheets of water
 		// that wash up it with each wave and drain away.
 		vec4 g = texelFetch(u_gbuf, gt, 0);
+		if (roofs.z > 0.5 && env.x < 0.5 && fx_detail()) {
+			lit += indoor_bounce(gp, gt, g);
+		}
 		// People wading: their legs below the waterline seen through the
 		// water, dim and tinted, with a bright line where it meets them.
 		if ((flags_of(g) & ACTOR) != 0) {
@@ -922,25 +1205,52 @@ void main() {
 			o_color = vec4(lit, 1.0);
 			return;
 		}
+		if (fx_detail() && env.x < 0.5 && glacier_floor(g) && above_terrain(g, gt) < 3.0) {
+			float z = g.r * 255.0;
+			if (!sheltered(vec3(gp + z, z))) {
+				// Raised surfaces have unknown shore distance. Interpolating
+				// across them can produce a false coastline inland.
+				bool shore = sd < 0.0 && sd > -25.0 && z < 3.0 && texelFetch(u_mask, gt, 0).g < 0.25
+							 && texelFetch(u_shore, gt, 0).r > -25.0;
+				lit = glacier(lit, gp, wp + z, z, shore ? -sd : 25.0);
+			}
+		}
 		float sea = surf_sea;
 		// (Not by swamp water: that's still.)
 		ivec2 across = clamp(ivec2(floor(gp + to_shore * (1.0 - sd))), ivec2(0), ivec2(tex_size.xy) - 1);
 		if (material_of(g) == MAT_SWAMP || (watery(across) && texelFetch(u_mask, across, 0).r < 0.9)) {
 			sea = 0.0;
 		}
+		// Press the sand before drawing the foam or any standing water
+		// over it. Loose grains at the wash line fill in quickly.
+		if (fx_footsteps() && counts.w > 0.5 && sandy(material_of(g)) && (flags_of(g) & (GROUND | UNLIT)) == GROUND
+			&& above_terrain(g, gt) < 3.0 && weather.w < 0.3 && env.x < 0.5) {
+			float z = g.r * 255.0;
+			float shore = (1.0 - smoothstep(1.0, 9.0, -sd)) * sea;
+			float wash = sim_ok ? max(smoothstep(0.0, 0.035, sim_h), F.b * 0.65) : shore;
+			float moisture = max(shore, sheltered(vec3(gp + z, z)) ? 0.0 : surface_wetness(wp + z));
+			float desert = fx_detail() && material_of(g) == MAT_SAND ? desert_cover(gp + z) : 0.0;
+			lit *= mix(sand_tracks(gp + z, moisture, desert), 1.0, clamp(wash, 0.0, 1.0));
+		}
 		if (sim_ok && (flags_of(g) & UNLIT) == 0 && g.r * 255.0 < 3.0 && material_of(g) != MAT_SWAMP
 			&& sim_h + F.b + F.r + F.g > 0.003) {
 			// The wash as simulated: a sheet of water running up the sand
 			// and draining back, the sand dark where it's been, drying.
 			float film = smoothstep(0.003, 0.03, sim_h);
-			lit *= mix(1.0, 0.58, max(F.b * 0.85, film));
+			// A draining sheet leaves dark, saturated sand in its wake.
+			// Coast tiles include painted sand as well as open water.
+			float soaked = smoothstep(0.02, 0.94, F.b);
+			float beach = (material_of(g) == MAT_SAND || coastal_of(g)) ? 1.0 : 0.0;
+			float stain = max(soaked * mix(0.68, 1.0, beach), film);
+			lit *= mix(vec3(1.0), vec3(0.46, 0.42, 0.38), stain);
+			lit += reflected_sky(vec3(-V.xy, V.z)) * soaked * (1.0 - film) * beach * 0.035;
 			vec2 vel = S.gb;
 			vec3 Nf  = normalize(vec3(-0.5 * chop_slope(wp * 3.1 - vel * time * 0.3, time * 1.6) * film - sea_slope(gp) * 1.5, 1.0));
 			// (The sheet reads as water: the sky in it, and the sand seen through
 			// it tinted by the depth, so its edge shows as it runs up and back.)
 			lit      = mix(lit, lit * 0.8 + reflected_sky(reflect(-V, Nf)) * 0.22, film * smoothstep(0.0, 0.08, sim_h));
 			lit      = mix(lit, lit * vec3(0.6, 0.82, 0.86), 0.7 * smoothstep(0.04, 0.4, sim_h));
-			lit += film * 1.2
+			lit += film * 0.54 * through_cloud
 				   * (sun_color.rgb * pow(max(dot(Nf, glint_half(sun_dir.xyz, 0.6)), 0.0), 500.0)
 					  + moon2_color.rgb * pow(max(dot(Nf, glint_half(moon2_dir.xyz, 0.6)), 0.0), 500.0));
 			// Foam riding it, and left on the sand as it drains away.
@@ -949,10 +1259,11 @@ void main() {
 			}
 		} else if (!sim && sd > -9.0 && sd < 0.0 && (flags_of(g) & UNLIT) == 0 && g.r * 255.0 < 3.0 && sea > 0.0) {
 			float land  = -sd;
-			float damp  = (1.0 - smoothstep(0.5, 7.0, land)) * sea;
-			lit *= mix(1.0, 0.6, damp);    // Wet sand is darker...
+			float runup = mix(4.0, 6.2, noise(wp * 0.048)) + 2.0 * storm;
+			float damp = (1.0 - smoothstep(0.5, runup + 1.0, land)) * sea;
+			lit *= mix(vec3(1.0), vec3(0.5, 0.46, 0.4), damp);
 			float wave  = shore_wash(coast_phase);
-			float reach = 0.2 + 5.0 * wave;
+			float reach = 0.2 + runup * wave;
 			float film  = (1.0 - smoothstep(reach - 1.0, reach, land)) * sea;
 			lit         = mix(lit, lit * 0.75 + reflected_sky(vec3(-V.xy, V.z)) * 0.08, film);
 			// ...and the edge of each wash is a soft line of foam.
@@ -963,7 +1274,7 @@ void main() {
 			lit        = mix(lit, white * 0.65, clamp((edge * 0.65 + residue) * lace, 0.0, 0.55));
 			// Glints off the thin water.
 			vec3 Nf = normalize(vec3(-0.6 * chop_slope(foam_p * 3.1, time * 1.6), 1.0));
-			lit += film * 1.2
+			lit += film * 0.54 * through_cloud
 				   * (sun_color.rgb * pow(max(dot(Nf, glint_half(sun_dir.xyz, 0.6)), 0.0), 500.0)
 					  + moon2_color.rgb * pow(max(dot(Nf, glint_half(moon2_dir.xyz, 0.6)), 0.0), 500.0));
 		}
@@ -971,6 +1282,11 @@ void main() {
 		// rough reflection and small rings wherever drops strike the surface.
 		// In caves, still pools on the floor, the drips ringing them, the
 		// torches and the rock round about mirrored in them.
+		// The palette and G-buffer use projected game texels. Weather
+		// patterns and roof tests use the point on the raised street.
+		float floor_z = g.r * 255.0;
+		vec3 floor_point = vec3(gp + floor_z, floor_z);
+		vec2 street = wp + floor_z;
 		int mat = material_of(g);
 		float puddle_cover = 0.0;
 		bool cave = env.x > 0.5;
@@ -980,93 +1296,148 @@ void main() {
 		// undulations, so what it mirrors wavers a little; the lamps in it,
 		// and the sun glinting off its ridges.
 		float ice_cover = 0.0;
-		if (winter.z > 0.0 && !cave && fx_wet() && walkway(g) && above_terrain(g, gt) < 3.0 && !under_roof(vec3(gp, 0.0))
-			&& !sheltered(vec3(gp, 0.0))) {
+		if (winter.z > 0.0 && !cave && fx_wet() && walkway(g) && above_terrain(g, gt) < 3.0 && !sheltered(floor_point)) {
 			float frost;
-			ice_cover = ice_at(wp, stone_height(gt), frost);
+			ice_cover = ice_at(street, stone_height(gt), frost);
 			float clear_ = ice_cover * (1.0 - frost);
 			if (clear_ > 0.0) {
-				vec2  slope = 0.07 * (vec2(noise(wp * 0.09 + 3.0), noise(wp * 0.09 + 8.0)) - 0.5);
+				vec2  slope = 0.07 * (vec2(noise(street * 0.09 + 3.0), noise(street * 0.09 + 8.0)) - 0.5);
 				vec3  N     = normalize(vec3(-slope, 1.0));
 				vec3  refl  = vec3(0.0);
 				float found = 0.0;
 				for (int k = 0; k < 2; ++k) {
 					float hit;
-					refl += reflection(gp + vec2(k == 0 ? -0.3 : 0.3, 0.0), N, true, (float(k) + 0.5) / 2.0, 32, 1.75, hit) * 0.5;
+					vec2 offset = vec2(k == 0 ? -0.3 : 0.3, 0.0);
+					refl += floor_reflection(gp + offset, floor_z, N, vec2(0.0), (float(k) + 0.5) / 2.0, 32, 1.75, hit) * 0.5;
 					found += hit * 0.5;
 				}
 				// (The sky in it: the clouds drifting over, brighter towards
 				// the horizon the way the ice tilts.)
-				vec2  cw     = (wp - N.xy * 10.0) * 0.012 + vec2(time * 0.01, time * 0.006);
+				vec2  cw     = (street - N.xy * 10.0) * 0.012 + vec2(time * 0.01, time * 0.006);
 				float clouds = smoothstep(0.4, 0.8, fbm(cw));
 				vec3  sky_in = refl * (0.9 + 0.5 * clouds) * (1.0 + 4.0 * length(slope));
 				refl         = mix(sky_in, refl * 0.95, found);
 				float fresnel     = 0.02 + 0.98 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
 				float reflectance = clamp(0.45 + fresnel * 1.2 + 0.1 * found, 0.4, 0.68);
 				vec3  c           = mix(lit, refl, reflectance);
-				c += mirrored_lights(gp, 0.06, N.xy * 3.0) * 0.4;
+				c += mirrored_lights(gp, floor_z, 0.06, N.xy * 3.0) * 0.4;
 				vec3  H      = normalize(normalize(sun_dir.xyz) + V);
 				float strong = smoothstep(0.6, 1.6, day_info.y);    // (Sunlight: not the moons.)
-				c += sun_color.rgb * glitter(wp, time * 0.15, N, H, 0.22) * 1.5 * smoothstep(0.1, 0.4, sun_dir.z) * strong * (1.0 - sky_extra.x * 0.7);
+				c += sun_color.rgb * glitter(street, time * 0.15, N, H, 0.22) * 1.5 * smoothstep(0.1, 0.4, sun_dir.z) * strong * through_cloud;
 				lit = mix(lit, c, clear_);
 			}
 		}
 		if ((flags_of(g) & GROUND) != 0 && above_terrain(g, gt) < 3.0 && (weather.z > 0.15 || cave) && fx_wet()
-			&& (mat == MAT_SOLID || mat == MAT_POLISHED) && ice_cover < 1.0) {
-			float level = cave ? cave_pool_level(wp) : puddle_level(wp, ground_wetness(wp));
+			&& (mat == MAT_SOLID || mat == MAT_POLISHED || mat == MAT_TRACK) && ice_cover < 1.0
+			&& (cave ? !under_roof(floor_point) : !sheltered(floor_point))) {
+			float level = cave ? cave_pool_level(street) : street_level(street, ground_wetness(street), mat);
 			float stone = stone_height(gt);
+			if (!cave) {
+				stone = street_stone(stone);
+			}
 			float pz = puddle_water(stone, level) * (1.0 - ice_cover);
-			if (pz > 0.0 && !under_roof(vec3(gp, 0.0))) {
+			if (pz > 0.0) {
 				puddle_cover = pz;
 				float depth = clamp((level - stone) / 0.18, 0.0, 1.0);
 				float pool = smoothstep(0.0, 0.075, level - stone);
-				vec3 rings = (cave ? drip_rings(wp) : puddle_rings(wp, time, weather.x)) * pool;
-				vec2 slope = (cave ? 0.025 : 0.10) * chop_slope(wp * 1.6, time * 0.4) + rings.xy;
+				float rain = rain_at(street);
+				vec3 rings = (cave ? drip_rings(street) : puddle_rings(street, time, rain)) * pool;
+				vec4 steps = vec4(0.0);
+				if (!cave && fx_footsteps() && counts.w > 0.5 && pool > 0.0) {
+					// Even a shallow film carries the wave partway to the edge.
+					steps = step_rings(floor_point.xy, mat) * smoothstep(0.0, 0.038, level - stone);
+					rings.xy += steps.xy;
+				}
+				vec2 slope = (cave ? 0.025 : 0.045 + 0.09 * rain) * chop_slope(street * 1.6, time * 0.4) + rings.xy;
+				if (!cave) {
+					// Low undulations carry the reflected image across clear
+					// water. The shallow perimeter stays nearly flat.
+					vec2 wave = street - wind_travel() * 1.6;
+					slope += pool * vec2(0.015, -0.008) * sin(dot(wave, vec2(0.33, -0.14)));
+				}
 				vec3 N = normalize(vec3(-slope, 1.0));
 				// A small, stable blur rather than a sharp cutout of a wall or
 				// person. Two shorter rays also bound the cost of rainy streets.
 				vec3 refl = vec3(0.0);
 				float found = 0.0;
-				float rough = cave ? mix(0.2, 0.06, depth) : mix(0.35, 0.15, depth) + weather.x * 0.12;
+				vec2 drift = cave ? vec2(0.0) : ray_drift(N) * 0.54;
+				float rough = cave ? mix(0.2, 0.06, depth) : mix(0.35, 0.15, depth) + rain * 0.12;
 				for (int k = 0; k < 2; ++k) {
 					vec2 offset = vec2(k == 0 ? -1.0 : 1.0, k == 0 ? 0.45 : -0.45) * rough * 2.0;
 					float hit;
-					refl += reflection(gp + offset, N, true, (float(k) + 0.5) / 2.0, 24, 2.5, hit) * 0.5;
+					// Both street rays must start above the 0.75-texel
+					// intersection tolerance or one reflects the floor itself.
+					float phase = float(k) * 0.5 + (cave ? 0.25 : 0.13);
+					refl += floor_reflection(gp + offset, floor_z, N, drift, phase, 24, 2.5, hit) * 0.5;
 					found += hit * 0.5;
 				}
-				vec2 cw = (wp - N.xy * 6.0) * 0.012 + vec2(time * 0.01, time * 0.006);
-				float clouds = cave ? 0.0 : smoothstep(0.45, 0.8, fbm(cw)) * sky_extra.x;
-				const vec3 lum = vec3(0.2126, 0.7152, 0.0722);
-				vec3 sky_in = cave ? cave_roof(gp, N) : mix(vec3(dot(refl, lum)), refl, 0.80) * 0.78;
-				refl = mix(sky_in * (1.0 + clouds * 0.3), refl * 0.88, found);
-				// A readable sky and nearby silhouettes over the submerged
-				// paving. Shallow margins keep their texture; deeper pockets
-				// have enough reflection to read as standing water.
 				float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
-				float reflectance = clamp(0.20 + fresnel * 1.4 + 0.23 * depth + 0.08 * found * pool, 0.22, 0.58);
-				reflectance *= 1.0 - weather.x * 0.12;
-				// (A cave's pools are still and dark: more a mirror.)
-				reflectance = cave ? clamp(reflectance + 0.15, 0.35, 0.7) : reflectance;
-				vec3 bed = lit * (cave ? mix(0.7, 0.3, depth) : mix(0.78, 0.40, depth));
-				bed *= mix(0.94, 1.03, noise(wp * 0.18 + 11.0));
+				float reflectance;
+				vec3 bed;
+				if (cave) {
+					refl = mix(cave_roof(gp, N), refl * 0.88, found);
+					reflectance = clamp(0.35 + fresnel * 1.4 + 0.23 * depth + 0.08 * found * pool, 0.35, 0.7);
+					bed = lit * mix(0.7, 0.3, depth);
+				} else {
+					// The same clouds that cast shadows cross the reflected
+					// sky. Only the rays that missed scenery see them.
+					vec3 ray = reflect(-V, N);
+					float clouds = 1.0 - cloud_light(vec3(street, floor_z), ray);
+					vec3 sky_ref = reflected_sky(ray);
+					vec3 cloud = sky.rgb * vec3(1.12, 1.16, 1.21) + key_light_up() * 0.11;
+					// Under this steep viewing angle the road shows through
+					// the sky, but silhouettes on its surface remain distinct.
+					vec3 sky_image = mix(sky_ref, cloud, clouds);
+					float luma = dot(sky_image, vec3(0.2126, 0.7152, 0.0722));
+					sky_image = mix(vec3(luma), sky_image, 0.73);
+					refl += (sky_image - sky_ref) * (1.0 - found);
+					// The stones remain visible through the shallow margin.
+					// Let passing silhouettes read clearly in deeper water.
+					reflectance = mix(0.075, 0.29 + 0.27 * found, smoothstep(0.0, 0.16, level - stone));
+					reflectance += fresnel * pool * 0.92;
+					reflectance *= (1.0 - rain * 0.16) * (mat == MAT_TRACK ? 0.58 : 1.0);
+					// Retain the relief of the original tiles underneath.
+					// The dark joints show through even in the middle.
+					bed = lit * mix(0.78, 0.85, depth) * (1.0 + 1.55 * stone);
+				}
+				bed *= mix(0.94, 1.03, noise(street * 0.18 + 11.0));
 				vec3 c = mix(bed, refl, reflectance);
+				if (!cave) {
+					c *= 1.0 + stone * 1.18 * (1.0 - found) * pool;
+					// A narrow dark contact line bordered by a broken glint
+					// where the water curls up against a stone.
+					float lip = 1.0 - smoothstep(0.0, 0.031, abs(level - 0.36 * stone - 0.042));
+					float sparkle = smoothstep(0.32, 0.77, noise(street * 0.19));
+					c += (white * 0.073 + lit * 0.37) * lip * sparkle;
+				}
 				// Broken, broad lamp glows and restrained sun glints. The
 				// little rain rings catch light on one side and darken the other.
-				c += mirrored_lights(gp, rough, N.xy * 6.0) * (cave ? 0.6 : 0.28) * pool;
+				c += mirrored_lights(gp, floor_z, rough, N.xy * 6.0) * (cave ? 0.6 : 0.59) * pool;
 				if (cave) {    // (And spread wider by the drips' ripples.)
-					c += mirrored_lights(gp, 1.2, N.xy * 6.0) * 0.3 * pool;
+					c += mirrored_lights(gp, floor_z, 1.2, N.xy * 6.0) * 0.3 * pool;
 				}
 				// (In a cave, the rings catch the torchlight.)
-				vec3 ring_light = cave ? lit * 0.6 + sky.rgb : sky.rgb + key_light_up() * 0.35;
-				c += ring_light * rings.z * (cave ? 0.12 : 0.07);
-				vec2 gq = floor(wp) + 0.5;
+				vec3 ring_light = cave ? lit * 0.6 + sky.rgb : sky.rgb + key_light_up() * through_cloud * 0.35 + lit * 0.45;
+				if (cave) {
+					c += ring_light * rings.z * 0.12;
+				} else {
+					// A trough can only dim the light already in the water.
+					// Subtracting sunlight here drew black rings in shadow.
+					c *= 1.0 + 0.32 * clamp(rings.z, -1.0, 0.0);
+					c += mix(c, ring_light, 0.36) * 0.41 * clamp(rings.z, 0.0, 1.0);
+					// Limit overlapping footfalls in a party. The wave picks up
+					// the local light, including warm lamplight at night.
+					c *= 1.0 - 0.28 * min(steps.w, 1.0);
+					c += (ring_light * 0.36 + c * 0.72) * min(steps.z, 1.0);
+				}
+				vec2 gq = floor(street) + 0.5;
 				vec2 fine = 0.4 * chop_slope(gq * 2.3 + 7.0, time * 0.7) + slope;
 				vec3 Nf = normalize(vec3(-fine, 1.0));
 				vec3 Hs = normalize(mix(normalize(normalize(sun_dir.xyz) + V), vec3(0.0, 0.0, 1.0), 0.78));
 				float life = 0.5 - 0.5 * cos(time * (2.0 + 2.0 * hash12(gq + 1.7)) + hash12(gq) * 40.0);
 				float gl = smoothstep(0.998, 0.9997, dot(Nf, Hs)) * step(0.65, hash12(gq + 5.3)) * life;
 				float strong = smoothstep(0.6, 1.6, day_info.y);
-				c += sun_color.rgb * gl * 1.8 * pool * smoothstep(0.2, 0.6, sun_dir.z) * strong * (1.0 - sky_extra.x * 0.8);
+				c += sun_color.rgb * gl * 1.8 * pool * smoothstep(0.2, 0.6, sun_dir.z) * strong * through_cloud;
 				if (cave) {
 					// The torches and fires glinting on the ripples near them.
 					for (int i = 0; i < min(light_count(), 6); i++) {
@@ -1080,7 +1451,7 @@ void main() {
 					}
 				}
 				// A dark, ragged wet margin instead of a bright outline.
-				c *= 1.0 - (cave ? 0.2 : 0.08) * (1.0 - pool);
+				c *= 1.0 - (cave ? 0.2 : 0.23) * (1.0 - pool);
 				lit = mix(lit, max(c, vec3(0.0)), pz);
 			}
 		}
@@ -1101,7 +1472,7 @@ void main() {
 				vec2  j = vec2(cos(a), sin(a)) * sqrt((float(k) + 0.5) / 8.0);
 				float f;
 				vec3  N = normalize(vec3(j * 0.1, 1.0));
-				acc += reflection(gp + j * 2.2, N, true, (float((k * 5) & 7) + 0.5) / 8.0, 20, 2.5, f);
+				acc += floor_reflection(gp + j * 2.2, floor_z, N, vec2(0.0), (float((k * 5) & 7) + 0.5) / 8.0, 20, 2.5, f);
 				found += f;
 			}
 			acc *= 0.125;
@@ -1112,7 +1483,7 @@ void main() {
 			// Rainwater replaces the polished surface's reflection; adding
 			// both would make outdoor polished paving twice as reflective.
 			lit = mix(lit, acc * 0.85, k * (1.0 - puddle_cover))
-				  + mirrored_lights(gp, 0.22, vec2(0.0)) * 0.55 * (0.4 + 0.6 * smooth_) * (1.0 - puddle_cover);
+				  + mirrored_lights(gp, floor_z, 0.22, vec2(0.0)) * 0.55 * (0.4 + 0.6 * smooth_) * (1.0 - puddle_cover);
 		}
 		// Wet stone and wood: paving, floors and the flat tops of walls out
 		// in the rain take a faint, blurred mirror of whatever stands over
@@ -1129,6 +1500,25 @@ void main() {
 			// the colour is.  In caves, the floor's wet round the pools.)
 			float wetness = cave ? (z0 < 3.0 ? 0.7 * smoothstep(-0.3, 0.0, cave_pool_level(wq)) : 0.0)
 						  : sheltered(vec3(gp + z0, z0)) ? 0.0 : ground_wetness(wq) * (1.0 - snow_on_ground(wq));
+			// (Not on a narrow top, a wall's or a rail's: a strip a few
+			// texels wide mirrors nothing one can make out, and what was
+			// drawn there read as the floor's reflections lying on the
+			// rail.  Narrow: the top drops away within a few texels, on
+			// any side.  Not asked of the land itself.)
+			if (wetness > 0.01 && (wflags & GROUND) == 0) {
+				float room = 8.0;
+				for (int d = 0; d < 4; d++) {
+					ivec2 way = ivec2(d == 0 ? 1 : d == 1 ? -1 : 0, d == 2 ? 1 : d == 3 ? -1 : 0);
+					for (int k = 2; k <= 8; k += 2) {
+						vec4 q = texelFetch(u_gbuf, clamp(gt + way * k, ivec2(0), textureSize(u_gbuf, 0) - 1), 0);
+						if (q.r * 255.0 < z0 - 2.5 && (flags_of(q) & UNLIT) == 0) {
+							room = min(room, float(k));
+							break;
+						}
+					}
+				}
+				wetness *= smoothstep(4.0, 8.0, room);
+			}
 			if (wetness > 0.01) {
 				// The stones' relief (the slope lighting.frag lights them
 				// by) tilts the mirror: each stone's top sends the image of
@@ -1169,12 +1559,14 @@ void main() {
 		if (material_of(g) == MAT_SWAMP && sd > -4.0 && sd < 0.0 && g.r * 255.0 < 3.0) {
 			lit *= mix(1.0, 0.75, 1.0 - smoothstep(0.5, 2.5, -sd));    // Black mud round the pools.
 		}
-		o_color = vec4(lit, 1.0);
+		// Pass grass cover at the roots on to air.frag.
+		o_color = vec4(lit, surface.a);
 		return;
 	}
 
 	// The light falling on the water (lighting.frag left it here).
 	vec3 E = lit;
+	float rain = rain_at(wp);
 
 	// Swamp: still, murky water, dark with peat, the mud showing near the
 	// bank.  Duckweed drifts on it in patches, thickest along the banks,
@@ -1182,8 +1574,8 @@ void main() {
 	if (texelFetch(u_mask, gt, 0).r < 0.9) {
 		float bank  = 1.0 - smoothstep(0.5, 4.0, sd);
 		vec2  slope = 0.12 * chop_slope(wp * 0.7, time * 0.25);
-		if (weather.x > 0.0) {
-			slope += vec2(0.35 * rain_ripples(vec3(wp, 0.0), time, weather.x));
+		if (rain > 0.0) {
+			slope += puddle_rings(wp, time, rain).xy;
 		}
 		vec3 wade = wading(gp, time);
 		slope += wade.xy;
@@ -1201,7 +1593,7 @@ void main() {
 		vec3  N      = normalize(vec3(-slope, 1.0));
 		vec3  body   = E * mix(vec3(0.010, 0.013, 0.006), vec3(0.045, 0.036, 0.018), bank);
 		float found;
-		vec3  refl    = reflection(gp, N, false, found);
+		vec3  refl    = reflection(gp, 0.0, -1.0, N, vec2(0.0), false, 0.0, 64, 1.25, 1000.0, 80.0, found);
 		float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
 		vec3  col     = mix(body, refl * 0.8, clamp(fresnel * 1.2 * mix(1.0, 2.5, found), 0.0, 1.0));
 		// Soft sheen of lamps on the still water.
@@ -1315,10 +1707,10 @@ void main() {
 	float depth_n = mix(0.6, 1.0, open_) * smoothstep(1.0, 24.0, sd);    // 0 at the shore, 1 past the shallows.
 	float far_out = smoothstep(20.0, 120.0, sd);    // Open sea.
 	float breeze  = smoothstep(0.6, 3.8, length(wind()));
-	float rough   = mix(1.0, 0.75 + 0.45 * breeze, open_) + 1.5 * weather.x;
+	float rough   = mix(1.0, 0.58 + 0.42 * breeze, open_) + rain * mix(1.5, 0.86, open_);
 	// Crossing waves break up the long swell: no repeated glossy ribbons.
 	vec2 swell = vec2(0.0);
-	if (open_ > 0.0) {
+	if (!sim_ok && open_ > 0.0) {
 		swell = mix(swell_slope(wp, time), ocean_slope(wp, time), 0.35);
 	}
 	float sphase = shore_phase(shore_point, wave_distance, time);
@@ -1328,8 +1720,11 @@ void main() {
 	float steep = 0.10 + 0.10 * (1.0 - smoothstep(2.0, 20.0, sd));
 	vec2 incoming = -to_shore * steep * (cos(sphase) + 0.32 * cos(2.0 * sphase - 0.5));
 	vec2 slope = mix(swell * mix(0.35, 1.0, depth_n), incoming, shoal * 0.85) * rough * open_;
+	float swell_height = 0.0;
 	if (sim_ok) {    // (The wind's waves out at sea, fading out in the shallows; the waves coming in as simulated.)
-		slope = sea_smooth(u_ocean, gp).gb * mix(0.35, 1.0, depth_n) * (1.0 - shoal * 0.85) * open_ + sea_slope(gp) * 1.6;
+		vec4 ocean = sea_smooth(u_ocean, gp);
+		slope = ocean.gb * mix(0.35, 1.0, depth_n) * (1.0 - shoal * 0.85) * open_ + sea_slope(gp) * 1.6;
+		swell_height = ocean.r;
 	}
 	// The channel runs faster than the banks. Both phases use the same
 	// velocity for normals, glitter, caustics and floating foam.
@@ -1366,10 +1761,10 @@ void main() {
 		chop *= 1.0 - 0.8 * in_wake;
 	}
 	slope += mix(chop, detail.xy * rough, river) + WK.gb;
-	if (weather.x > 0.0) {    // Raindrop rings.
-		float ring = max(rain_ripples(vec3(wp, 0.0), time, weather.x), rain_ripples(vec3(wp + 3.5, 0.0), time + 0.3, weather.x));
-		slope += vec2(ring * 0.35);
-	}
+	// Each impact tilts the surface radially. The wave can cross a
+	// cell edge without a clipped arc or a preferred diagonal.
+	vec3 impacts = puddle_rings(wp, time, rain);
+	slope += impacts.xy;
 	vec3 wade = wading(gp, time);
 	slope += wade.xy;
 	vec3 N = normalize(vec3(-slope, 1.0));
@@ -1396,6 +1791,8 @@ void main() {
 		depth = mix(depth, sim_h * 2.4, open_);
 		sheet = mix(1.0, smoothstep(0.0, 0.05, sim_h), open_);
 	}
+	// Suspended sediment shortens the view through storm surf.
+	depth *= 1.0 + 0.36 * storm * shoal;
 	vec3  through = exp(-ABSORPTION * depth * 2.0);    // Down and back up.
 	// The bed looks like the beach nearby: the sand along the shoreline a
 	// little way in, averaged along it (one texel of it, carried straight
@@ -1403,6 +1800,7 @@ void main() {
 	// shallows), with ripples in it.
 	vec3  sand   = vec3(0.0);
 	float n_sand = 0.0;
+	float n_ice  = 0.0;
 	vec2  along_ = vec2(-to_shore.y, to_shore.x);
 	for (int k = 0; k < 10; k++) {
 		vec2  beach = gp + to_shore * (sd + (k < 5 ? 2.5 : 5.0)) + along_ * float(k % 5 - 2) * 4.0;
@@ -1411,6 +1809,7 @@ void main() {
 		if (in_view(beach) && !watery(bt_) && (flags_of(bg) & (ACTOR | FLOATING | UNLIT)) == 0 && bg.r * 255.0 < 3.0) {
 			sand += texture(u_lit, lit_uv(beach)).rgb;
 			n_sand += 1.0;
+			n_ice += material_of(bg) == MAT_SNOW ? 1.0 : 0.0;
 		}
 	}
 	// No beach along this shoreline (a hull, a quay, a pier): a harbour's
@@ -1419,6 +1818,11 @@ void main() {
 	// along a quay).
 	float beachy = smoothstep(0.0, 3.0, n_sand);
 	sand         = n_sand > 0.0 ? sand / n_sand : E * vec3(0.30, 0.28, 0.21);
+	if (n_ice > 0.0) {
+		// An ice floe's foot under the water: pale, cold green-blue (the
+		// snow's own lilac and its blue shade glowed through the sea).
+		sand = mix(sand, dot(sand, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.5, 0.78, 0.82) * 0.7, n_ice / n_sand);
+	}
 	sand *= mix(1.0, 0.92 + 0.08 * sin(dot(wp, to_shore) * 1.1 + 4.0 * noise(wp * 0.08)), beachy) + 0.06 * (noise(wp * 0.5) - 0.5);
 	// A stone in a stream bed or a ford (painted among the water): it's
 	// just under the surface, seen clearly, wet and dark.
@@ -1433,6 +1837,11 @@ void main() {
 		depth   = min(depth, 0.8);
 		through = exp(-ABSORPTION * depth * 2.0);
 	}
+	if (!stone && fx_detail() && surf_sea > 0.0 && n_ice == 0.0 && depth > 0.3 && depth < 8.5) {
+		float visible = smoothstep(0.3, 1.45, depth) * (1.0 - smoothstep(5.5, 8.5, depth));
+		vec2 bed_p = wp + N.xy * min(depth, 4.0) * 0.87;
+		sand = mix(sand, tidal_bed(sand, E, bed_p, time), visible * beachy * surf_sea);
+	}
 	float caustic = 0.0;
 	if (river < 1.0) {
 		caustic = smoothstep(0.35, 0.0, worley(wp * 0.55 + N.xy * 2.0 + vec2(time * 0.25, time * 0.15)));
@@ -1443,7 +1852,7 @@ void main() {
 		float c1 = 1.0 - smoothstep(0.0, 0.35, worley(river_p1 * 0.55 + N.xy * 2.0));
 		caustic = mix(caustic, mix(c0, c1, flow_blend), river);
 	}
-	sand *= 0.8 + 0.7 * caustic * (1.0 - depth_n);
+	sand *= 0.8 + mix(0.7, 0.38, surf_sea) * caustic * (1.0 - depth_n);
 	if (sea_info.z > 5.5) {    // (Debug: 6 the bed seen through the water, 7 its depth, 8 its sand.)
 		o_color = vec4(sea_info.z < 6.5 ? sand * through : sea_info.z < 7.5 ? vec3(depth * 0.1, sim_h * 0.3, open_ * 0.3) : sand, 1.0);
 		return;
@@ -1478,7 +1887,10 @@ void main() {
 	// Keep the sky reflection translucent, rather than a grey film over
 	// the sea. Reflections of boats and the shore retain their own colours.
 	refl *= mix(vec3(1.0), vec3(0.72, 0.9, 0.92), open_ * (1.0 - found));
-	vec3  col  = mix(body * mix(0.7, 1.0, sheet), refl, fresnel * mix(1.0, 3.5, found) * sheet);
+	// On a steep breaker the extra weight for a reflected object can
+	// exceed one. Never subtract the colour of the water underneath.
+	float mirror = min(1.0, fresnel * mix(1.0, 3.5, found)) * sheet;
+	vec3 col = mix(body * mix(0.7, 1.0, sheet), refl, mirror);
 
 	// Glints of the sun or moon, and of lamps and fires: highlights on the
 	// fine ripples riding the waves, so they come and go in squiggles and
@@ -1506,67 +1918,81 @@ void main() {
 	// them. Their position and colour follow the sun and the moving facets.
 	float sun_glint = spec * mix(4.0, 8.0, far_out) + pow(facing, 110.0) * 0.16 * open_;
 	float glint2    = pow(facing2, 700.0) * mix(4.0, 8.0, far_out) + pow(facing2, 110.0) * 0.16 * open_;
-	col += (sun_color.rgb * sun_glint + moon2_color.rgb * glint2) * patch_ * mix(1.0, sun_reach, open_) * sheet;
+	// The sea already gets local shadows from E. On narrow water
+	// preserve the two moons' different paths through the clouds.
+	float reach1 = mix(through_cloud, sun_reach, open_);
+	float reach2 = reach1;
+	if (moon2_color.r > 0.0 && open_ < 1.0 && sky_extra.x > 0.01) {
+		reach2 = mix(cloud_light(vec3(wp, 0.0), moon2_dir.xyz), sun_reach, open_);
+	}
+	// Keep a few bright streaks on moving facets. In between, leave the
+	// view through the shallows clear, even under the midday sun.
+	float glint_mask = mix(1.0, mix(0.34, 0.72, depth_n) * smoothstep(0.18, 0.95, patch_), open_);
+	col += (sun_color.rgb * sun_glint * reach1 + moon2_color.rgb * glint2 * reach2)
+		 * patch_ * sheet * glint_mask * (1.0 - 0.52 * storm * open_);
+	col += E * impacts.z * 0.055 * (1.0 - 0.7 * open_) * sheet;
+	col = max(col, vec3(0.0));
 	// Thin, sun-facing crests transmit a little green-blue light before
 	// they break. The foam and this light belong to the same moving ridge.
-	float crest_light = smoothstep(0.55, 0.98, sin(sphase)) * shoal * sun_reach;
-	col += key_light() * vec3(0.006, 0.026, 0.022) * crest_light;
+	float crest_light = sim_ok ? smoothstep(0.035, 0.43, S.r) * smoothstep(0.04, 0.27, length(slope))
+							   : smoothstep(0.55, 0.98, sin(sphase));
+	col += key_light() * vec3(0.006, 0.026, 0.022) * crest_light * shoal * sun_reach * sheet;
+	// In a storm keep the troughs deep between tumbling whitecaps.
+	col *= 1.0 + 0.27 * storm * depth_n * open_ * tanh(swell_height);
 	// A ship's wake: its crests catch the light, its troughs lie dark
 	// (wake.frag; its slope is in N already).
 	col *= 1.0 + 0.8 * tanh(6.0 * WK.r);
+	// A smooth wave face can catch a whole string of coloured lights.
+	// Roll off their combined reflection in daylight, especially at a
+	// breaking lip, while keeping the night reflections of harbour lamps.
+	vec3 local_glints = vec3(0.0);
 	int count = light_count();
 	for (int i = 0; i < min(count, 12); i++) {
-		vec4  lp   = lights[3 * i];
-		vec3  d    = lp.xyz - vec3(gp, 0.0);
+		vec4 lp = lights[3 * i];
+		vec3 d = lp.xyz - vec3(gp, 0.0);
 		float dist = length(d);
 		if (dist < lp.w) {
-			vec3 Hl = normalize(d / dist + V);
-			col += lights[3 * i + 1].rgb * falloff(dist, lp.w) * (pow(max(dot(Nf, Hl), 0.0), 300.0) * 6.0 + pow(max(dot(Nf, Hl), 0.0), 20.0) * 0.15);
+			vec3 Hl = normalize(d / max(dist, 0.001) + V);
+			float facing_lamp = max(dot(Nf, Hl), 0.0);
+			local_glints += lights[3 * i + 1].rgb * falloff(dist, lp.w)
+						  * (pow(facing_lamp, 300.0) * 6.0 + pow(facing_lamp, 20.0) * 0.15);
 		}
+	}
+	float peak = max(local_glints.r, max(local_glints.g, local_glints.b));
+	float lip = smoothstep(0.16, 0.55, length(slope));
+	col += local_glints * sheet / (1.0 + peak * open_ * daylight() * mix(2.4, 9.0, lip));
+
+	// The glow of the low sky stretches over ripples on the sunward
+	// side. Keep the outlines of reflected buildings, ships and trees.
+	if (depth_cue2.w != 0.0 && roofs.z < 0.5) {
+		float east = sign(depth_cue2.w);
+		vec2 uv = (v_uv - 0.5) * vec2(view_rect.z / view_rect.w, 1.0);
+		float side = smoothstep(-0.15, 0.65, uv.x * east - 0.22 * uv.y);
+		float band = uv.y + 0.12 + 0.15 * uv.x * east + Nf.y * 0.66;
+		float path = exp(-band * band * 15.0) * side;
+		float facet = smoothstep(-0.09, 0.16, east * Nf.x + 0.5 * Nf.y);
+		float glow = abs(depth_cue2.w) * (1.0 - found) * sheet * reach1;
+		vec3 gold = mix(vec3(1.0, 0.32, 0.083), vec3(1.0, 0.51, 0.24), step(0.0, east));
+		col += gold * glow * path * (0.064 + 0.28 * facet * facet);
 	}
 
 	// The moons mirrored in it, where nothing on the shore is.
-	float calm = 1.0 - clamp((rough - 0.6) * 1.2 * open_ + 2.0 * weather.x + 0.6 * winter.x + 0.4 * river, 0.0, 1.0);
+	float calm = 1.0 - clamp((rough - 0.6) * 1.2 * open_ + 2.0 * rain + 0.6 * winter.x + 0.4 * river, 0.0, 1.0);
 	col += moon_reflections(v_uv, Nf, calm, time) * (1.0 - found);
 
-	// Surf: foam on the breaking crests, and lace along the waterline.
-	float crest  = smoothstep(0.72, 0.98, sin(sphase)) * (1.0 - smoothstep(7.0, 18.0, sd)) * surf_sea * 0.55;
-	float wash   = shore_wash(coast_phase);
-	float edge   = (1.0 - smoothstep(0.0, mix(1.2, 1.8, surf_sea), sd)) * mix(0.12, 0.08 + 0.32 * wash, surf_sea);
-	float age    = fract((sphase - 0.25 * TAU) / TAU);
-	float trail  = (1.0 - smoothstep(0.04, 0.55, age)) * (1.0 - smoothstep(7.0, 22.0, sd)) * 0.4 * surf_sea;
-	float lace = 0.0;
-	if (surf_sea > 0.0 && sd < 24.0) {
-		lace = foam_lace(foam_coords(wp, shoreward, sphase));
-	}
-	// Sparse wind-driven whitecaps, confined to open water in rough weather.
-	float caps = smoothstep(0.22, 0.31, length(swell) * rough)
-			 * smoothstep(0.65, 0.85, noise(wp * 0.055 - wind_travel() * 0.1))
-			 * far_out * open_ * (0.08 * breeze + 0.35 * weather.x) * (1.0 - in_wake);
-	// A thin, broken line where the water laps at piers, posts and hulls.
-	float lap = 0.0;
-	for (int k = 0; k < 8; k++) {
-		vec2  d = vec2(cos(float(k) * 0.785398), sin(float(k) * 0.785398));
-		ivec2 q = ivec2(floor(gp + d * 1.2));
-		float m = texelFetch(u_mask, q, 0).g;
-		lap     = max(lap, (m > 0.25 && m < 0.75 && texelFetch(u_gbuf, q, 0).r * 255.0 < 4.0) ? 1.0 : 0.0);
-	}
-	lap *= 0.15 + 0.15 * sin(time * 1.7 + gp.x * 0.4 + gp.y * 0.3);
-	float b      = bubbles(wp + to_shore * time * 0.8 * open_, time);
 	float river_foam = 0.0;
 	if (river > 0.0) {
 		float froth = mix(current_froth(river_p0, flow), current_froth(river_p1, flow), flow_blend);
 		float shallows = 1.0 - smoothstep(4.0, 18.0, sd);
 		river_foam = river * froth * (0.035 + 0.12 * shallows + (stone ? 0.10 : 0.0));
 	}
-	float surf = (crest + trail + edge * surf_sea) * (0.15 + 0.85 * lace);
 	if (sim_ok) {
 		// The simulated foam: under fresh whitewater the water's milky with
 		// bubbles, turquoise where the sun gets into it; the foam's shadow
 		// lies beside it on the water; then the foam itself.
 		float out_sea = smoothstep(1.5, 4.0, sim_h);
 		float aerated = smoothstep(0.0, 1.0, F.r * 0.8 + F.a * 0.6) * (1.0 - 0.9 * out_sea);
-		col = mix(col, (E * vec3(0.10, 0.30, 0.30) + key_light() * vec3(0.02, 0.06, 0.055) * sun_reach) * 1.2, aerated * 0.55);
+		col = mix(col, (E * vec3(0.12, 0.25, 0.24) + key_light() * vec3(0.02, 0.06, 0.055) * sun_reach), aerated * 0.42);
 		vec3 L  = key_dir();
 		vec4 Fs = sea_smooth(u_foam, gp - L.xy / max(L.z, 0.35) * 1.2);
 		col *= 1.0 - 0.3 * smoothstep(0.1, 1.0, Fs.r + Fs.g * 0.6) * key_shows() * sun_reach * (1.0 - 0.7 * out_sea);
@@ -1584,7 +2010,7 @@ void main() {
 				// (And the crests of a ship's wake tumbling over: wake.frag.)
 				float Wa = sea_smooth(u_wake, gp + o).a;
 				// (The wake's foam comes and goes more slowly than the whitecaps'.)
-				cap[k]   = smoothstep(0.46, 0.3, J) * (1.0 - 0.8 * min(Wa, 1.0)) * (0.75 + 0.5 * noise(q * 1.7 - time * 1.1))
+				cap[k]   = (1.0 - smoothstep(0.3, 0.46, J)) * (1.0 - 0.8 * min(Wa, 1.0)) * (0.75 + 0.5 * noise(q * 1.7 - time * 1.1))
 						 + max(Wa - 1.0, 0.0) * 0.5 * (0.7 + 0.5 * noise(q * 0.6 - time * 0.25));
 			}
 			if (cap[0] > 0.0) {
@@ -1592,11 +2018,39 @@ void main() {
 			}
 		}
 		col = mix(col, white * mix(0.85, 0.65, open_), clamp(river_foam + wade.z * 0.25, 0.0, 0.72));
-		o_color = vec4(col, 1.0);
-		return;
+	} else {
+		// Surf: foam on the breaking crests, and lace along the waterline.
+		float crest  = smoothstep(0.72, 0.98, sin(sphase)) * (1.0 - smoothstep(7.0, 18.0, sd)) * surf_sea * 0.55;
+		float wash   = shore_wash(coast_phase);
+		float edge   = (1.0 - smoothstep(0.0, mix(1.2, 1.8, surf_sea), sd)) * mix(0.12, 0.08 + 0.32 * wash, surf_sea);
+		float age    = fract((sphase - 0.25 * TAU) / TAU);
+		float trail  = (1.0 - smoothstep(0.04, 0.55, age)) * (1.0 - smoothstep(7.0, 22.0, sd)) * 0.4 * surf_sea;
+		float lace = 0.0;
+		if (surf_sea > 0.0 && sd < 24.0) {
+			lace = foam_lace(foam_coords(wp, shoreward, sphase));
+		}
+		// Sparse wind-driven whitecaps, confined to open water in rough weather.
+		float caps = smoothstep(0.22, 0.31, length(swell) * rough)
+				 * smoothstep(0.65, 0.85, noise(wp * 0.055 - wind_travel() * 0.1))
+				 * far_out * open_ * (0.08 * breeze + 0.35 * rain) * (1.0 - in_wake);
+		// A thin, broken line where the water laps at piers, posts and hulls.
+		float lap = 0.0;
+		for (int k = 0; k < 8; k++) {
+			vec2  d = vec2(cos(float(k) * 0.785398), sin(float(k) * 0.785398));
+			ivec2 q = sea_clamp(ivec2(floor(gp + d * 1.2)));
+			float m = texelFetch(u_mask, q, 0).g;
+			lap     = max(lap, (m > 0.25 && m < 0.75 && texelFetch(u_gbuf, q, 0).r * 255.0 < 4.0) ? 1.0 : 0.0);
+		}
+		lap *= mix(0.16, 0.34, storm) * (1.0 + sin(time * 1.7 + wp.x * 0.4 + wp.y * 0.3));
+		float b      = bubbles(wp + to_shore * time * 0.8 * open_, time);
+		float surf = (crest + trail + edge * surf_sea) * (0.1 + 0.9 * lace) * mix(0.66, 1.23, storm);
+		float foam = clamp(surf + river_foam + (edge * (1.0 - surf_sea) + lap + caps) * (0.35 + 0.65 * b) + wade.z * 0.55 + WK.a * 0.3, 0.0, 0.72);
+		col = mix(col, white * mix(0.85, 0.65, open_), foam);
 	}
-	float foam = clamp(surf + river_foam + (edge * (1.0 - surf_sea) + lap + caps) * (0.35 + 0.65 * b) + wade.z * 0.55 + WK.a * 0.3, 0.0, 0.72);
-	col          = mix(col, white * mix(0.85, 0.65, open_), foam);
-
+	// The floating cap rides above both kinds of foam.
+	if (n_ice > 0.0 && sd_soft < 44.0 && fx_detail()) {
+		float pack = smoothstep(0.0, 4.0, n_ice) * smoothstep(2.0, 7.0, sd_soft) * (1.0 - smoothstep(16.0, 44.0, sd_soft));
+		col = drift_ice(col, E, wp, time, pack);
+	}
 	o_color = vec4(col, 1.0);
 }

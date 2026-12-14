@@ -40,6 +40,12 @@ public:
 	static constexpr int season_days = 10;
 	static constexpr int year_days   = 4 * season_days;
 	static constexpr int start_day   = season_days + 7;    // Day 0 is Summer 8.
+	// Serpent Isle's story begins in the autumn (its trees have turned
+	// already): day 0 is Autumn 3, the winter comes early, and the year is
+	// well round before the end.
+	static constexpr int start_day_si = 2 * season_days + 2;
+	// Day 0's place in the year, in the game that's running.
+	static int first_day();
 
 	enum Season {
 		Spring,
@@ -49,11 +55,11 @@ public:
 	};
 
 	static int day_of_year(int day) {    // 0 to year_days - 1.
-		return (day + start_day) % year_days;
+		return (day + first_day()) % year_days;
 	}
 
 	static int year_of(int day) {    // From 1.
-		return (day + start_day) / year_days + 1;
+		return (day + first_day()) / year_days + 1;
 	}
 
 	static Season season_of(int day) {
@@ -123,8 +129,8 @@ public:
 
 	static Climate& get();
 
-	// Is it deciding the weather?  (Black Gate, the new lighting's weather,
-	// and seasons on in its options.)
+	// Is it deciding the weather?  (Black Gate or Serpent Isle, the new
+	// lighting's weather, and seasons on in its options.)
 	static bool active();
 
 	// Once a frame: the weather where the Avatar is.
@@ -154,6 +160,7 @@ private:
 	int    ground_tx   = -10000;
 	int    ground_ty   = -10000;
 	long   lightning_checked = -1;    // Game minute last checked.
+	unsigned long lightning_at = 0;    // When that was (so a time-lapse night doesn't flicker with it).
 };
 
 #endif

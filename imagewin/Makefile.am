@@ -24,14 +24,18 @@ libimagewin_la_SOURCES += \
 	colorlut.h \
 	lightrender.cc \
 	lightrender.h \
+	screenframe.cc \
+	screenframe.h \
 	shaders/air.frag.spv.h \
 	shaders/ao.frag.spv.h \
 	shaders/bloom.frag.spv.h \
 	shaders/blur.frag.spv.h \
 	shaders/crt.frag.spv.h \
+	shaders/depth.frag.spv.h \
 	shaders/glow.frag.spv.h \
 	shaders/lighting.frag.spv.h \
 	shaders/mask.frag.spv.h \
+	shaders/tree.frag.spv.h \
 	shaders/ocean.frag.spv.h \
 	shaders/occlusion.frag.spv.h \
 	shaders/post.frag.spv.h \
@@ -81,9 +85,11 @@ MSL_SHADERS = \
 	shaders/bloom.frag.msl.h \
 	shaders/blur.frag.msl.h \
 	shaders/crt.frag.msl.h \
+	shaders/depth.frag.msl.h \
 	shaders/glow.frag.msl.h \
 	shaders/lighting.frag.msl.h \
 	shaders/mask.frag.msl.h \
+	shaders/tree.frag.msl.h \
 	shaders/ocean.frag.msl.h \
 	shaders/occlusion.frag.msl.h \
 	shaders/post.frag.msl.h \
@@ -120,9 +126,12 @@ EXTRA_DIST = \
 	shaders/blur.frag \
 	shaders/crt.frag \
 	shaders/frame.glsl \
+	shaders/land.glsl \
+	shaders/depth.frag \
 	shaders/glow.frag \
 	shaders/lighting.frag \
 	shaders/mask.frag \
+	shaders/tree.frag \
 	shaders/ocean.frag \
 	shaders/occlusion.frag \
 	shaders/post.frag \

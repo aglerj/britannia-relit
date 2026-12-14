@@ -906,6 +906,27 @@ void setup_data_dir(const std::string& data_path, const char* runpath) {
 		}
 	}
 
+#ifdef __linux__
+	// Try "data" beside the program itself.  The name we were started as
+	// needn't be where the program is: an AppImage starts the game inside
+	// it under the AppImage file's own name.
+	{
+		char          exe[4096];
+		const ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+		if (len > 0) {
+			exe[len] = 0;
+			if (const char* slash = std::strrchr(exe, '/')) {
+				std::string dpath(exe, slash - exe + 1);
+				dpath += "data";
+				add_system_path("<DATA>", dpath);
+				if (U7exists(EXULT_FLX)) {
+					return;
+				}
+			}
+		}
+	}
+#endif
+
 	// Try "data" subdirectory for exe directory:
 	const char* sep = std::strrchr(runpath, '/');
 	if (!sep) {

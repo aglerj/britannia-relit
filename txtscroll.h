@@ -43,6 +43,8 @@ public:
 	// reading from an in-memory string
 	TextScroller(const std::string& text_content, std::shared_ptr<Font> font, Shape* shp, bool translate_menu_chars = false);
 	~TextScroller();
+	// Puts these lines (same format) before the loaded ones.
+	void prepend(const std::string& text_content);
 
 	bool run(Game_window* gwin);
 	int  show_line(Game_window* gwin, int left, int right, int y, int index);

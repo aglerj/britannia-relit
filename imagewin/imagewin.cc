@@ -749,6 +749,22 @@ bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 	if (screen_window == nullptr) {
 		cout << "Couldn't create window: " << SDL_GetError() << std::endl;
 	}
+#ifdef _WIN32
+	// SDL tries Direct3D 12 before Vulkan on Windows, and the lighting's
+	// shaders are SPIR-V only: ask for Vulkan, else the game came up without
+	// lighting and said nothing.  (SDL_GPU_DRIVER, if set, still wins.)
+	if (screen_renderer == nullptr && hd_lighting_wanted) {
+		SDL_PropertiesID props = SDL_CreateProperties();
+		SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, screen_window);
+		SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
+		SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+		screen_renderer = SDL_CreateRendererWithProperties(props);
+		SDL_DestroyProperties(props);
+		if (screen_renderer == nullptr) {
+			cout << "Couldn't create a Vulkan GPU renderer for lighting: " << SDL_GetError() << std::endl;
+		}
+	}
+#endif
 	if (screen_renderer == nullptr && hd_lighting_wanted) {
 		screen_renderer = SDL_CreateRenderer(screen_window, SDL_GPU_RENDERER);
 		if (screen_renderer == nullptr) {

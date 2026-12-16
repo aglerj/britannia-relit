@@ -60,7 +60,7 @@ F2		cheat_screen
 F3		map_teleport
 F4		toggle_fullscreen
 F7		toggle_hd_lighting	# Toggle the new lighting
-Shift-F7	lighting_options	# Lighting options
+Shift-F7	lighting_options	# Relit options
 F9		crt			# Next CRT screen: TV, arcade, studio monitor, off
 F8		test_window		# Test window: places, time, weather
 # Lighting debug views (the same key again: back to the normal view).

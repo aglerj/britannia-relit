@@ -83,6 +83,10 @@ public:
 	Game();
 	virtual ~Game();
 
+	// Britannia Relit's credits, in the menu credits' format: they scroll
+	// before the game's own.
+	static const char* relit_credits();
+
 	static void set_new_game() {
 		new_game_flag = true;
 	}

@@ -86,6 +86,14 @@ TextScroller::TextScroller(const std::string& text_content, std::shared_ptr<Font
 	load_from_stream(stream);
 }
 
+void TextScroller::prepend(const std::string& text_content) {
+	std::vector<std::string> old = std::move(lines);
+	lines.clear();
+	std::istringstream stream(text_content);
+	load_from_stream(stream);
+	lines.insert(lines.end(), old.begin(), old.end());
+}
+
 TextScroller::~TextScroller() {
 	// No longer need to 'delete text;'
 }

@@ -1969,6 +1969,7 @@ void BG_Game::show_credits() {
 	pal->load(INTROPAL_DAT, PATCH_INTROPAL, 6);
 	Audio::get_ptr()->start_music(credits_midi, false, MyMidiPlayer::Force_None, INTROMUS);
 	TextScroller credits(MAINSHP_FLX, 0x0E, fontManager.get_font("MENU_FONT"), menushapes.extract_shape(0x14), true);
+	credits.prepend(relit_credits());
 	if (credits.run(gwin)) {    // Watched through the entire sequence?
 		U7open_out("<SAVEGAME>/quotes.flg");
 	}

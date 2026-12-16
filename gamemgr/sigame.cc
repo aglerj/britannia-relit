@@ -1370,6 +1370,7 @@ void SI_Game::show_credits() {
 	pal->load(MAINSHP_FLX, PATCH_MAINSHP, 26);
 	Audio::get_ptr()->start_music(30, false, MyMidiPlayer::Force_None, MAINSHP_FLX);
 	TextScroller credits(MAINSHP_FLX, 0x0E, fontManager.get_font("MENU_FONT"), menushapes.extract_shape(0x14), true);
+	credits.prepend(relit_credits());
 	if (credits.run(gwin)) {    // Watched through the entire sequence?
 		U7open_out("<SAVEGAME>/quotes.flg");
 	}

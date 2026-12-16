@@ -170,6 +170,8 @@ void getVersionInfo(std::ostream& out) {
 	 * 1. Exult version
 	 */
 
+	out << "Britannia Relit, Copyright (C) 2026 Britannia Relit\n"
+		<< "Based on Exult. Free software under the GNU GPL v2, with ABSOLUTELY NO WARRANTY.\n";
 	out << "Exult version " << VERSION << '\n';
 	/*
 	 * 4. Git revision information

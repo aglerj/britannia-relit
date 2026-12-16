@@ -42,6 +42,7 @@
 #include "ordinfo.h"
 #include "ready.h"
 #include "ibuf8.h"
+#include "iregobjs.h"
 #include "items.h"
 #include "shapeid.h"
 #include "shapeinf.h"
@@ -2503,7 +2504,8 @@ namespace {
 						const char* name = get_item_name(obj->get_shapenum());
 						std::cout << "[dev]   shape " << obj->get_shapenum() << ":" << fr << " '" << (name ? name : "") << "' at "
 								  << t.tx << "," << t.ty << "," << t.tz << " lifts " << t.tz << ".."
-								  << t.tz + info.get_3d_height() - 1 << std::endl;
+								  << t.tz + info.get_3d_height() - 1
+								  << (dynamic_cast<const Ireg_game_object*>(obj) != nullptr ? " (movable)" : "") << std::endl;
 					}
 				}
 			}

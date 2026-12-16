@@ -117,7 +117,7 @@ void Gamemenu_gump::createButtons() {
 			this, &Gamemenu_gump::game_display_options, Strings::GameDisplay(), margin, yForRow(y++), preferred_button_width, 11);
 	if (gwin->get_win()->has_hd_lighting() || !gwin->is_in_exult_menu()) {
 		buttons[id_lighting_options] = std::make_unique<Gamemenu_button>(
-				this, &Gamemenu_gump::lighting_options, "Lighting Options", margin, yForRow(y++), preferred_button_width, 11);
+				this, &Gamemenu_gump::lighting_options, "Relit Options", margin, yForRow(y++), preferred_button_width, 11);
 	}
 	buttons[id_input] = std::make_unique<Gamemenu_button>(
 			this, &Gamemenu_gump::input_options, Strings::GameInput(), margin, yForRow(y++), preferred_button_width, 11);

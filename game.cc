@@ -612,6 +612,27 @@ bool Game::read_game_xml(const char* name1) {
 	return true;
 }
 
+const char* Game::relit_credits() {
+	return "\\CBRITANNIA RELIT\n"
+		   "\\CUltima VII, relit\n"
+		   "\n\n"
+		   "\\CLighting and shadows, weather,\n"
+		   "\\Cseas and skies, hills,\n"
+		   "\\Csounds and voices by\n"
+		   "\\CBRITANNIA RELIT\n"
+		   "\n\n"
+		   "\\CBuilt on\n"
+		   "\\CEXULT\n"
+		   "\\Cby the Exult team\n"
+		   "\\Cexult.info\n"
+		   "\n\n"
+		   "\\CFree software under the GNU GPL v2.\n"
+		   "\\CIt comes with ABSOLUTELY NO WARRANTY.\n"
+		   "\n"
+		   "\\Cbritannia-relit.pages.dev\n"
+		   "\n\n\n\n\n\n";
+}
+
 bool Game::show_menu(bool skip) {
 	// Brand-new game in development?
 	if (skip || (is_editing() && !U7exists(MAINSHP_FLX))) {
@@ -636,11 +657,13 @@ bool Game::show_menu(bool skip) {
 	bool menu_quotes         = true;
 	bool menu_endgame        = true;
 	bool show_display_string = true;
+	bool mod_active          = false;
 	if (gamemanager != nullptr) {
 		ModManager* current_game_mgr = gamemanager->find_game(Game::get_gametitle());
 		if (current_game_mgr != nullptr && !Game::get_modtitle().empty()) {
 			ModInfo* mod_info = current_game_mgr->get_mod(Game::get_modtitle(), false);
 			if (mod_info != nullptr) {
+				mod_active = true;
 				if (mod_info->has_force_skip_splash_set()) {
 					force_skip_splash = mod_info->get_force_skip_splash();
 				}
@@ -670,14 +693,27 @@ bool Game::show_menu(bool skip) {
 	bool fadeout  = true;
 	bool exitmenu = false;
 
+	// Britannia Relit's notice, centred at the bottom of the menu picture
+	// (GPL-2 section 2c: versions based on this one must show one too).
+	// Above a mod's name when one shows there (bottom right).
+	constexpr std::array        notice{"Britannia Relit (c) 2026, based on Exult", "Free software, GPL v2, no warranty"};
+	const std::shared_ptr<Font> notice_font = fontManager.get_font("MENU_FONT");
+	const int                   notice_lh   = notice_font ? notice_font->get_text_height() + 1 : 0;
+	const int                   notice_dy   = 200 - 2 - (mod_active && show_display_string ? notice_lh + 1 : 0)
+								  - static_cast<int>(notice.size()) * notice_lh;
+
 	do {
 		if (!menu_scene) {
 			menu_scene.emplace(topx, topy, centerx, centery, ibuf, true);
 			top_menu();
 		}
 		if (menu == nullptr) {
-			menu       = new MenuList();
-			int offset = 0;
+			menu = new MenuList();
+			struct Choice {
+				size_t       id;
+				Shape_frame *on, *off;
+			};
+			std::vector<Choice> choices;
 			for (size_t i = 0; i < menuchoices.size(); i++) {
 				// Skip menu options based on mod settings
 				bool skip_option = false;
@@ -701,16 +737,34 @@ bool Game::show_menu(bool skip) {
 					Shape_frame* f0 = menushapes.get_shape(menuchoices[i], 0);
 					Shape_frame* f1 = menushapes.get_shape(menuchoices[i], 1);
 					assert(f0 != nullptr && f1 != nullptr);
-					auto* entry = new MenuEntry(f1, f0, centerx, menuy + offset);
-					entry->set_id(i);
-					menu->add_entry(entry);
-					offset += f1->get_ybelow() + 3;
+					choices.push_back({i, f1, f0});
 				}
+			}
+			// All seven items reach the picture's bottom edge: lift them
+			// clear of the notice.
+			int height = 0;
+			for (const Choice& c : choices) {
+				height += c.on->get_ybelow() + 3;
+			}
+			int offset = -std::max(0, menuy + height - (topy + notice_dy - 2));
+			for (const Choice& c : choices) {
+				auto* entry = new MenuEntry(c.on, c.off, centerx, menuy + offset);
+				entry->set_id(c.id);
+				menu->add_entry(entry);
+				offset += c.on->get_ybelow() + 3;
 			}
 			menu->set_selection(2);
 		}
 
 		bool created = false;
+
+		if (notice_font) {
+			int y = topy + notice_dy;
+			for (const char* line : notice) {
+				notice_font->center_text(ibuf, centerx, y, line);
+				y += notice_lh;
+			}
+		}
 
 		if (gamemanager != nullptr) {
 			ModManager* current_game_mgr = gamemanager->find_game(Game::get_gametitle());

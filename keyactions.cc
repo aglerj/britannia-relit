@@ -300,7 +300,7 @@ void ActionParallax(const int* params) {
 	gwin->set_all_dirty();
 }
 
-//  { ActionLightingOptions, 0, "Lighting options", normal_keys, NONE },
+//  { ActionLightingOptions, 0, "Relit options", normal_keys, NONE },
 void ActionLightingOptions(const int* params) {
 	ignore_unused_variable_warning(params);
 	LightingOptions_gump opts;

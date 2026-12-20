@@ -130,6 +130,9 @@ layout(set = 3, binding = 0, std140) uniform Frame {
 	vec4 depth_cue;
 	vec4 depth_cue2;    // x: the land's mean height in view (world units), y: parallax (post.frag), z: number of lights requesting shadows.
 	                    // w: horizon glow, positive at dawn and negative at dusk.
+	// The isometric camera (post.frag, iso_uv): x 1 if on, y the zoom (1:
+	// just fills the screen; Light_frame::iso_scale).
+	vec4 iso;
 };
 
 // (SDL's Vulkan backend lets a shader see only the first 4 KiB of a

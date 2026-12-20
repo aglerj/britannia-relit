@@ -1142,6 +1142,18 @@ namespace {
 					  << ms / double(std::max<size_t>(1, chunks.size() * n)) << " ms a chunk" << std::endl;
 			gwin->set_all_dirty();
 			return 50;
+		} else if (cmd == "iso") {    // iso <0|1> [zoom]: the isometric camera (post.frag, iso_uv; not saved).
+			int on = 0;
+			in >> on;
+			Light_frame::get().iso = on != 0;
+			float zoom             = 0;
+			if (in >> zoom) {
+				Light_frame::get().iso_zoom = std::clamp(zoom, 0.25f, 4.0f);
+			}
+			std::cout << "[dev] iso " << Light_frame::get().iso << " zoom " << Light_frame::get().iso_zoom
+					  << (Light_frame::get().iso_active() ? "" : " (not in the picture now)") << std::endl;
+			gwin->set_all_dirty();
+			return 50;
 		} else if (cmd == "parallax") {    // parallax [s]: motion parallax (post.frag; 0 none; not saved).
 			in >> Light_frame::get().parallax;
 			std::cout << "[dev] parallax " << Light_frame::get().parallax << std::endl;

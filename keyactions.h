@@ -44,6 +44,7 @@ void ActionToggleHdLighting(const int* params);
 void ActionLightingOptions(const int* params);
 void ActionCrt(const int* params);
 void ActionParallax(const int* params);
+void ActionIsometric(const int* params);
 void ActionTestWindow(const int* params);
 void ActionDebugView(const int* params);
 

@@ -470,6 +470,7 @@ void Mouse::set_speed_cursor() {
 		} else {
 			gwin->get_shape_location(gwin->get_main_actor(), ax, ay);
 		}
+		gwin->screen_from_world(ax, ay);    // (The isometric camera.)
 
 		const int       dy  = ay - mousey;
 		const int       dx  = mousex - ax;

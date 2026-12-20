@@ -290,6 +290,21 @@ void ActionCrt(const int* params) {
 	gwin->set_all_dirty();
 }
 
+//  { ActionIsometric, 0, "Isometric camera", normal_keys, NONE },
+void ActionIsometric(const int* params) {
+	ignore_unused_variable_warning(params);
+	Game_window* gwin = Game_window::get_instance();
+	Light_frame& f    = Light_frame::get();
+	f.iso             = !f.iso;
+	if (f.iso && f.classic()) {
+		gwin->get_effects()->center_text("Isometric camera: needs the new lighting (F7)");
+	} else {
+		gwin->get_effects()->center_text(f.iso ? "Isometric camera on" : "Isometric camera off");
+	}
+	config->set("config/video/hd_isometric", f.iso ? "yes" : "no", true);
+	gwin->set_all_dirty();
+}
+
 //  { ActionParallax, 0, "Parallax (test)", normal_keys, NONE },
 void ActionParallax(const int* params) {
 	ignore_unused_variable_warning(params);

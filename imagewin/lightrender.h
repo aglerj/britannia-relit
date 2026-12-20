@@ -404,6 +404,23 @@ struct Light_frame {
 	// spreads out from the middle of the view, a world unit of height (0
 	// none).
 	float parallax = 0;
+	// Isometric camera (post.frag, iso_uv), after Ultima Online: the
+	// finished picture is turned 45 degrees and squashed to half its
+	// height, so the square tiles become 2:1 diamonds and what U7 draws
+	// leaning up and to the left (walls, posts, trunks) stands straight up.
+	// 'iso_zoom' 1 just fills the screen; less shows more of the world,
+	// with dark corners where the game painted nothing.
+	bool  iso      = false;
+	float iso_zoom = 1;
+	// Is the turn in the picture now?  (Only with the post pass.)
+	bool  iso_active() const;
+	// How much a game pixel along the ground's axes is stretched, for a
+	// view w x h game pixels (as iso_uv).
+	float iso_scale(float w, float h) const;
+	// A point of a w x h view, game pixels from its top left: where the
+	// game drew what the screen shows there (to_world), and the reverse.
+	void  iso_to_world(float w, float h, float& x, float& y) const;
+	void  iso_to_screen(float w, float h, float& x, float& y) const;
 	// The strength for a level of the hills (0 off, 1 subtle, 2 normal, 3
 	// bold).
 	static float depth_relief_for(int level);

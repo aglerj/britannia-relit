@@ -292,6 +292,9 @@ public:
 	void ground_tile_at(int x, int y, int& tx, int& ty, int lift_pixels = 0) const;
 	// Map a click on the picture back to the world buffer, leaving UI coordinates alone.
 	void world_pixel(int& x, int& y) const;
+	// The reverse of the isometric camera's part of world_pixel: where a
+	// point the game draws at shows on the screen.
+	void screen_from_world(int& x, int& y) const;
 
 	int tile_screen_x(int tx) const;
 	int tile_screen_y(int ty) const;

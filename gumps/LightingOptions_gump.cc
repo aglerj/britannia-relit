@@ -54,6 +54,10 @@ namespace {
 	const char* const Look_       = "Look (LUT):";
 	const char* const LookAmount_ = "Look strength:";
 	const char* const Crt_        = "CRT screen:";
+	const char* const Camera_     = "Camera:";
+	const char* const IsoZoom_    = "Isometric zoom:";
+	// Light_frame::iso_zoom for each choice of IsoZoom_.
+	constexpr float   iso_zooms[3] = {0.7f, 0.85f, 1.0f};
 	const char* const Effects_    = "Effects...";
 	const char* const NeedRestart = "(after restart)";
 
@@ -70,11 +74,11 @@ using LightingEffects_button = CallbackTextButton<LightingEffects_gump>;
 using LightingEffectToggle   = CallbackToggleTextButton<LightingEffects_gump>;
 
 LightingOptions_gump::LightingOptions_gump() : Modal_gump(nullptr, -1) {
-	SetProceduralBackground(TileRect(0, 0, 100, yForRow(16)), -1);
+	SetProceduralBackground(TileRect(0, 0, 100, yForRow(18)), -1);
 	buttons[id_ok] = std::make_unique<LightingOptions_button>(
-			this, &LightingOptions_gump::close, GumpStrings::OK(), 25, yForRow(15), 50);
+			this, &LightingOptions_gump::close, GumpStrings::OK(), 25, yForRow(17), 50);
 	buttons[id_cancel] = std::make_unique<LightingOptions_button>(
-			this, &LightingOptions_gump::cancel, GumpStrings::CANCEL(), 75, yForRow(15), 50);
+			this, &LightingOptions_gump::cancel, GumpStrings::CANCEL(), 75, yForRow(17), 50);
 	load_settings();
 	build_buttons();
 }
@@ -145,6 +149,15 @@ void LightingOptions_gump::build_buttons() {
 	const std::vector<std::string> crts = {"Off", "Home TV", "Arcade", "Studio"};
 	buttons[id_crt] = std::make_unique<LightingTextToggle>(
 			this, &LightingOptions_gump::toggle_crt, crts, crt, get_button_pos_for_label(Crt_), yForRow(++row), size);
+	// The isometric camera, as in Ultima Online (post.frag, iso_uv).
+	const std::vector<std::string> cameras = {"Original", "Isometric"};
+	buttons[id_camera] = std::make_unique<LightingTextToggle>(
+			this, &LightingOptions_gump::toggle_camera, cameras, camera, get_button_pos_for_label(Camera_),
+			yForRow(++row), size);
+	const std::vector<std::string> zooms = {"Wide", "Medium", "Close"};
+	buttons[id_iso_zoom] = std::make_unique<LightingTextToggle>(
+			this, &LightingOptions_gump::toggle_iso_zoom, zooms, iso_zoom, get_button_pos_for_label(IsoZoom_),
+			yForRow(++row), size);
 	buttons[id_effects] = std::make_unique<LightingOptions_button>(
 			this, &LightingOptions_gump::effects_page, Effects_, int(label_margin), yForRow(++row), 70);
 
@@ -181,6 +194,14 @@ void LightingOptions_gump::load_settings() {
 	}
 	look_strength = std::clamp(int(std::lround(f.lut_strength * 4.0f)), 1, 4) - 1;
 	crt           = f.crt_kind;
+	camera        = f.iso ? 1 : 0;
+	iso_zoom      = 2;
+	for (int i = 0; i < 3; i++) {
+		if (std::abs(f.iso_zoom - iso_zooms[i]) < std::abs(f.iso_zoom - iso_zooms[iso_zoom])) {
+			iso_zoom = i;
+		}
+	}
+	iso_zoom_loaded = iso_zoom;
 	std::copy(f.effect_on, f.effect_on + Light_frame::Fx_count, effects);
 	quality = Light_frame::quality_of(effects);
 }
@@ -198,6 +219,10 @@ void LightingOptions_gump::save_settings() {
 	f.lut_strength = float(look_strength + 1) / 4.0f;
 	if (crt != f.crt_kind) {    // (Else any tuning by the dev script stays.)
 		f.set_crt(crt);
+	}
+	f.iso = camera != 0;
+	if (iso_zoom != iso_zoom_loaded) {    // (Else a zoom from the config stays.)
+		f.iso_zoom = iso_zooms[iso_zoom];
 	}
 	std::copy(effects, effects + Light_frame::Fx_count, f.effect_on);
 	f.quality = Light_frame::quality_of(effects);
@@ -254,7 +279,7 @@ void LightingOptions_gump::paint() {
 	Image_window8* iwin = gwin->get_win();
 	int            row  = 0;
 	for (const char* label :
-		 {Lighting_, Quality_, Bloom_, TiltShift_, Vignette_, Occlusion_, Water_, Weather_, Stereo_, Terrain_, Look_, LookAmount_, Crt_}) {
+		 {Lighting_, Quality_, Bloom_, TiltShift_, Vignette_, Occlusion_, Water_, Weather_, Stereo_, Terrain_, Look_, LookAmount_, Crt_, Camera_, IsoZoom_}) {
 		font->paint_text(iwin->get_ib8(), label, x + label_margin, y + yForRow(row++) + 1);
 	}
 	if (!iwin->has_hd_lighting()) {

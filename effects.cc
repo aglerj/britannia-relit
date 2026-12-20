@@ -1261,7 +1261,9 @@ void Text_effect::paint_to_layer() {
 	const float f = iwin->get_ui_scale_factor(Image_window::UiLayerTextEffects);
 	int         csx;
 	int         csy;
-	iwin->game_to_screen(pos.x + pos.w / 2, pos.y, false, csx, csy);
+	int         ax = pos.x + pos.w / 2, ay = pos.y;
+	gwin->screen_from_world(ax, ay);    // (The isometric camera.)
+	iwin->game_to_screen(ax, ay, false, csx, csy);
 	const int dw = static_cast<int>(static_cast<float>(w) * f);
 	const int dh = static_cast<int>(static_cast<float>(h) * f);
 	const int sw = iwin->get_display_width();

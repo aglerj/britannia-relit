@@ -50,6 +50,9 @@ class LightingOptions_gump : public Modal_gump {
 	int                      look_strength;
 	std::vector<std::string> look_names;
 	int                      crt;    // The CRT screen (Light_frame::crt_kind): 0 off.
+	int camera;      // 0 = U7's own view, 1 = isometric (Light_frame::iso).
+	int iso_zoom;    // 0 wide, 1 medium, 2 close (fills the screen).
+	int iso_zoom_loaded;    // (As opened: a zoom set in the config stays unless changed.)
 	// Which effects are on (Light_frame::Effect), as being edited.
 	bool effects[Light_frame::Fx_count];
 
@@ -72,6 +75,8 @@ class LightingOptions_gump : public Modal_gump {
 		id_look,
 		id_look_strength,
 		id_crt,
+		id_camera,
+		id_iso_zoom,
 		id_count
 	};
 
@@ -137,6 +142,14 @@ public:
 
 	void toggle_crt(int state) {
 		crt = state;
+	}
+
+	void toggle_camera(int state) {
+		camera = state;
+	}
+
+	void toggle_iso_zoom(int state) {
+		iso_zoom = state;
 	}
 
 	Gump_button* on_button(int mx, int my) override;

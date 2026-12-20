@@ -1319,18 +1319,30 @@ int Game_window::screen_tile_y(int y) const {
 	return (Floor_div(get_view_py() + y, c_tilesize) + c_num_tiles) % c_num_tiles;
 }
 
-// Match parallax_uv in post.frag, including its quantised terrain and
-// iteration count. Using the full precision land here misses small objects.
+// Match iso_uv and then parallax_uv in post.frag, including the latter's
+// quantised terrain and iteration count. Using the full precision land
+// here misses small objects.
 void Game_window::world_pixel(int& x, int& y) const {
-	const auto& f = Light_frame::get();
+	const auto&    f        = Light_frame::get();
+	Image_buffer8* ib       = win->get_ib8();
+	auto           unlit_at = [&](int px, int py) {
+        return px < 0 || px >= get_width() || py < 0 || py >= get_height()
+               || (ib->get_gbuffer() && (ib->get_gbuffer()[py * ib->get_line_width() + px] & (Gbuf::Unlit << 16)));
+	};
+	// The isometric camera: where the game drew what the screen shows here
+	// (not on gumps and text, which aren't turned).
+	if (f.iso_active() && !unlit_at(x, y)) {
+		float sx = x + 0.5f, sy = y + 0.5f;
+		f.iso_to_world(float(get_width()), float(get_height()), sx, sy);
+		x = int(std::floor(sx));
+		y = int(std::floor(sy));
+	}
 	constexpr int W = Light_frame::roof_map_w, H = Light_frame::roof_map_h;
 	if (f.parallax <= 0 || f.classic() || f.dungeon || f.terrain_map.size() != size_t(W * H)
 		|| (f.view != 0 && f.view != 11 && f.view != 13) || (f.skip_passes & 4)) {
 		return;
 	}
-	Image_buffer8* ib = win->get_ib8();
-	if (x < 0 || x >= get_width() || y < 0 || y >= get_height()
-		|| (ib->get_gbuffer() && (ib->get_gbuffer()[y * ib->get_line_width() + x] & (Gbuf::Unlit << 16)))) {
+	if (unlit_at(x, y)) {
 		return;
 	}
 	auto height = [&](float px, float py) {
@@ -1415,6 +1427,18 @@ void Game_window::get_main_actor_screen(int& x, int& y) {
 	get_shape_location(main_actor, x, y);
 	x -= c_tilesize / 2;
 	y -= c_tilesize / 2;
+	screen_from_world(x, y);
+}
+
+// Where a point the game draws at (window pixels) shows on the screen: the
+// same but for the isometric camera.
+void Game_window::screen_from_world(int& x, int& y) const {
+	if (const auto& f = Light_frame::get(); f.iso_active()) {
+		float sx = x + 0.5f, sy = y + 0.5f;
+		f.iso_to_screen(float(get_width()), float(get_height()), sx, sy);
+		x = int(std::floor(sx));
+		y = int(std::floor(sy));
+	}
 }
 
 /*
@@ -2502,6 +2526,14 @@ void Game_window::start_actor_alt(
 		}
 	}
 
+	// (With the isometric camera, the way on the ground the aim points:
+	// the mouse, the walking keys and the stick all aim on the screen.)
+	if (const auto& f = Light_frame::get(); f.iso_active()) {
+		float sx = winx + 0.5f, sy = winy + 0.5f;
+		f.iso_to_world(float(get_width()), float(get_height()), sx, sy);
+		winx = int(std::floor(sx));
+		winy = int(std::floor(sy));
+	}
 	dir = Get_direction_NoWrap(ay - winy, winx - ax);
 
 	// Don't redirect a whole walking segment around a companion who can

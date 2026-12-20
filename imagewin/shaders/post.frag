@@ -125,12 +125,54 @@ vec2 parallax_uv(vec2 uv) {
 	return (src - view_rect.xy) / view_rect.zw;
 }
 
+/*
+ *  The isometric camera, after Ultima Online (Light_frame::iso).  U7 looks
+ *  straight down on square tiles, and draws what stands up leaning up and
+ *  to the left, a pixel up and a pixel left for each pixel of height.  Turn
+ *  the picture 45 degrees and squash it to half its height and the tiles
+ *  become 2:1 diamonds while those leaning edges stand straight up: from
+ *  the view's middle a game pixel east goes to (a, a/2) on the screen,
+ *  south to (-a, a/2), up to (0, -a).  For a screen point, where in the
+ *  game's picture to read: the inverse.  What isn't lit (gumps, text, the
+ *  bars) stays where it's drawn; the world behind a gump isn't there to be
+ *  read, so it's left dark, as is anything off the view.  'shade' is how
+ *  much of the picture shows.  (Game_window::world_pixel undoes it for the
+ *  mouse.)
+ */
+vec2 iso_uv(vec2 uv, out float shade) {
+	shade = 1.0;
+	if (iso.x < 0.5) {
+		return uv;
+	}
+	vec2 t = view_rect.xy + uv * view_rect.zw;    // Game texels.
+	if ((flags_of(texelFetch(u_gbuf, ivec2(floor(t)), 0)) & UNLIT) != 0) {
+		return uv;
+	}
+	vec2  size = view_rect.zw;
+	float a    = (0.5 * size.x + size.y) / max(min(size.x, size.y), 1.0) * iso.y;    // (Light_frame::iso_scale.)
+	vec2  d    = t - (view_rect.xy + 0.5 * size);
+	vec2  src  = vec2(0.5 * d.x + d.y, -0.5 * d.x + d.y) / a;
+	vec2  suv  = src / size + 0.5;
+	// Off the view: fade out over a few texels.
+	vec2 over = max(abs(suv - 0.5) - 0.5, 0.0) * size;
+	shade     = 1.0 - smoothstep(0.0, 3.0, max(over.x, over.y));
+	suv       = clamp(suv, 0.0, 1.0);
+	vec2 st   = view_rect.xy + suv * size;
+	if ((flags_of(texelFetch(u_gbuf, ivec2(floor(st)), 0)) & UNLIT) != 0) {
+		shade = 0.0;    // Under a gump.
+	}
+	return suv;
+}
+
 vec3 finish(vec2 uv) {
+	vec2  screen_uv = uv;    // (For the vignette and the tilt-shift.)
+	float shade;
+	uv      = iso_uv(uv, shade);
 	uv      = parallax_uv(uv);
 	vec2 px = 1.0 / vec2(textureSize(u_lit, 0));
 
 	// Tilt-shift: sharp across the middle, softer towards the top and bottom.
-	float edge   = smoothstep(0.3, 1.0, abs(uv.y - 0.5) * 2.0);
+	float edge   = smoothstep(0.3, 1.0, abs(screen_uv.y - 0.5) * 2.0);
 	float radius = effects.y * effects.w / 768.0 * edge * edge;
 	vec3  col    = texture(u_lit, uv).rgb;
 	if (radius > 0.3) {
@@ -171,7 +213,7 @@ vec3 finish(vec2 uv) {
 	col = (col - 0.5) * grade_light.w + 0.5;
 
 	// Vignette.
-	vec2 d = uv - 0.5;
+	vec2 d = screen_uv - 0.5;
 	col *= 1.0 - effects.z * smoothstep(0.15, 0.6, dot(d, d) * 1.6);
 
 	// The look: a colour look-up table (Light_frame::lut) over the image as
@@ -183,7 +225,7 @@ vec3 finish(vec2 uv) {
 		col    = mix(col, texture(u_lut, c).rgb, look.x);
 	}
 
-	return clamp(col * sky.w, 0.0, 1.0);
+	return clamp(col * sky.w * shade, 0.0, 1.0);
 }
 
 /*

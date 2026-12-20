@@ -62,6 +62,7 @@ F4		toggle_fullscreen
 F7		toggle_hd_lighting	# Toggle the new lighting
 Shift-F7	lighting_options	# Relit options
 F9		crt			# Next CRT screen: TV, arcade, studio monitor, off
+Shift-F9	isometric		# Isometric camera, as in Ultima Online (on/off)
 F8		test_window		# Test window: places, time, weather
 # Lighting debug views (the same key again: back to the normal view).
 Ctrl-1		debug_view	2	# Debug view: height

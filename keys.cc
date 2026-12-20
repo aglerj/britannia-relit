@@ -119,6 +119,7 @@ const struct Action {
 		{    "LIGHTING_OPTIONS",    ActionLightingOptions,           nullptr, 0x862,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{                 "CRT",                ActionCrt,           nullptr, 0x864,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{            "PARALLAX",           ActionParallax,           nullptr, 0x865,  Action::normal_keys,         NONE,  true,  true,  true, false},
+		{           "ISOMETRIC",          ActionIsometric,           nullptr, 0x864,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{         "TEST_WINDOW",         ActionTestWindow,           nullptr, 0x863,  Action::normal_keys,         NONE,  true,  true,  true, false},
 		{          "DEBUG_VIEW",          ActionDebugView,           nullptr, 0x863,  Action::normal_keys,         NONE,  true,  true,  true, false},
 

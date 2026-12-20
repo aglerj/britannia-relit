@@ -164,6 +164,7 @@ namespace {
 		float crt4[4];        // and the game's picture in the window (0-1).
 		float depth_cue[4];   // Depth cues: relief, haze, radius, haze range (post.frag).
 		float depth_cue2[4];  // Mean height, parallax, shadow light count, signed horizon glow.
+		float iso[4];         // Isometric camera (post.frag): on, zoom.
 		// Block 1.
 		float lights[max_lights * 3][4];
 		// Block 2.
@@ -443,6 +444,36 @@ bool Light_frame::classic() const {
 }
 
 /*
+ *  The isometric camera.  On the screen, from the view's middle, a game
+ *  pixel step east is (a, a/2) and south (-a, a/2): the tiles become 2:1
+ *  diamonds, and U7's step up (one pixel up and to the left) goes straight
+ *  up.  Matches iso_uv in post.frag.
+ */
+bool Light_frame::iso_active() const {
+	return iso && !classic() && (view == 0 || view == 11 || view == 13) && !(skip_passes & 4);
+}
+
+float Light_frame::iso_scale(float w, float h) const {
+	// Just enough that the screen's corners come from inside the view.
+	const float fill = (0.5f * w + h) / std::max(std::min(w, h), 1.0f);
+	return fill * std::clamp(iso_zoom, 0.25f, 4.0f);
+}
+
+void Light_frame::iso_to_world(float w, float h, float& x, float& y) const {
+	const float a  = iso_scale(w, h);
+	const float dx = x - 0.5f * w, dy = y - 0.5f * h;
+	x = 0.5f * w + (0.5f * dx + dy) / a;
+	y = 0.5f * h + (-0.5f * dx + dy) / a;
+}
+
+void Light_frame::iso_to_screen(float w, float h, float& x, float& y) const {
+	const float a  = iso_scale(w, h);
+	const float dx = x - 0.5f * w, dy = y - 0.5f * h;
+	x = 0.5f * w + a * (dx - dy);
+	y = 0.5f * h + 0.5f * a * (dx + dy);
+}
+
+/*
  *  U7 has daylight from 5:00 to 21:00, the sun climbing to 62 degrees at
  *  13:00, crossing from the east through the south to the west.  With
  *  Britannia's seasons (climate.h) the days are short and the sun low in
@@ -615,6 +646,11 @@ void Light_frame::load_settings(Configuration* config) {
 			set_crt(i);
 		}
 	}
+	config->value("config/video/hd_isometric", value, "no");
+	iso = value == "yes";
+	int zoom;
+	config->value("config/video/hd_isometric_zoom", zoom, 100);
+	iso_zoom = float(std::clamp(zoom, 25, 400)) / 100.0f;
 	config->value("config/video/hd_water", value, "yes");
 	hd_water = value == "yes";
 	config->value("config/video/hd_weather", value, "yes");
@@ -744,6 +780,8 @@ void Light_frame::save_settings(Configuration* config) const {
 	config->set("config/video/hd_lut", lut.empty() ? std::string("none") : lut, false);
 	config->set("config/video/hd_lut_strength", int(std::lround(std::clamp(lut_strength, 0.0f, 1.0f) * 100.0f)), false);
 	config->set("config/video/hd_crt", crt_names[std::clamp(crt_kind, 0, crt_count() - 1)], false);
+	config->set("config/video/hd_isometric", iso ? "yes" : "no", false);
+	config->set("config/video/hd_isometric_zoom", int(std::lround(std::clamp(iso_zoom, 0.25f, 4.0f) * 100.0f)), false);
 	config->set("config/video/hd_water", hd_water ? "yes" : "no", false);
 	config->set("config/video/hd_weather", hd_weather ? "yes" : "no", false);
 	config->set("config/video/hd_seasons", seasons ? "yes" : "no", false);
@@ -2089,6 +2127,8 @@ bool Light_renderer::prepare(
 		last             = now;
 		u.depth_cue2[0]  = mean_z;
 		u.depth_cue2[1]  = frame.classic() || frame.terrain_map.empty() ? 0.0f : frame.parallax;
+		u.iso[0]         = frame.iso_active() ? 1.0f : 0.0f;
+		u.iso[1]         = std::clamp(frame.iso_zoom, 0.25f, 4.0f);
 	}
 	const auto& showers = frame.showers;
 	std::memcpy(u.showers, showers.grid, sizeof(u.showers));

@@ -1086,8 +1086,11 @@ USECODE_INTRINSIC(click_on_item) {
 		if (!Get_click(x, y, Mouse::greenselect, nullptr, true)) {
 			return Usecode_value(0);
 		}
-		// Get abs. tile coords. clicked on.
-		t = Tile_coord(gwin->screen_tile_x(x), gwin->screen_tile_y(y), 0);
+		// Get abs. tile coords. clicked on (where the world's drawn there:
+		// the isometric camera, the parallax).
+		int wx = x, wy = y;
+		gwin->world_pixel(wx, wy);
+		t = Tile_coord(gwin->screen_tile_x(wx), gwin->screen_tile_y(wy), 0);
 		// Look for obj. in open gump.
 		Gump* gump = gumpman->find_gump(x, y);
 		if (gump) {

@@ -1090,8 +1090,10 @@ namespace Tactical {
 			return true;
 		}
 		// Walk there (within a tile).
-		const int        lift = who->get_lift();
-		const Tile_coord dest(gw->screen_tile_x(x + 4 * lift), gw->screen_tile_y(y + 4 * lift), lift);
+		const int lift = who->get_lift();
+		int       wx = x, wy = y;
+		gw->world_pixel(wx, wy);    // (The isometric camera, the parallax.)
+		const Tile_coord dest(gw->screen_tile_x(wx + 4 * lift), gw->screen_tile_y(wy + 4 * lift), lift);
 		give_order(who, Combat_order::move, nullptr, dest);
 		return true;
 	}
@@ -1283,7 +1285,10 @@ namespace Tactical {
 		}
 		Game_window*     gw       = window();
 		Image_buffer8*   buffer   = gw->get_win()->get_ib8();
-		const Gbuf_stamp previous = buffer->set_gstamp(Gbuf_stamp::constant(Gbuf::unlit_pixel));
+		// (With the isometric camera, outlines turn with the world, so they
+		// can't be left unlit as the overlay is.)
+		const Gbuf_stamp previous = buffer->set_gstamp(Gbuf_stamp::constant(
+				Light_frame::get().iso_active() ? Gbuf::pack(0, 0, Gbuf::Face_top, Gbuf::Solid) : Gbuf::unlit_pixel));
 		Actor*           who      = selected();
 		if (who) {
 			who->paint_outline(PROTECT_PIXEL);
@@ -1424,6 +1429,11 @@ namespace Tactical {
 			win->game_to_screen(gx, gy, false, x, y);
 			return std::pair<int, int>{int(std::lround(x * l.ratio_x)), int(std::lround(y * l.ratio_y))};
 		};
+		// (A point in the world: where the isometric camera shows it.)
+		auto world_screen = [&](int gx, int gy) {
+			window()->screen_from_world(gx, gy);
+			return screen(gx, gy);
+		};
 		auto bar = [&](int x, int y, int w, int h, int value, int maximum, uint32 colour) {
 			canvas.rect(x, y, w, h, 0xff2a3633);
 			canvas.rect(x, y, w * std::clamp(value, 0, std::max(1, maximum)) / std::max(1, maximum), h, colour);
@@ -1434,7 +1444,7 @@ namespace Tactical {
 		std::vector<Hud_rect> labels;
 		for (Actor* actor : labelled) {
 			const auto rect   = gw->get_shape_rect(actor);
-			const auto [x, y] = screen(rect.x + rect.w / 2, rect.y);
+			const auto [x, y] = world_screen(rect.x + rect.w / 2, rect.y);
 			if (x < l.left || x >= l.right || y < l.top || y >= l.bottom) {
 				continue;
 			}
@@ -1578,7 +1588,7 @@ namespace Tactical {
 			if (auto object = result.actor.lock(); object && object->get_map() == gw->get_map()) {
 				tile = object->get_tile();
 			}
-			const auto [x, y] = screen(gw->tile_screen_x(tile.tx) + result.offset_x, gw->tile_screen_y(tile.ty) + result.offset_y);
+			const auto [x, y] = world_screen(gw->tile_screen_x(tile.tx) + result.offset_x, gw->tile_screen_y(tile.ty) + result.offset_y);
 			const int    size   = px(result.text.size() > 5 ? 18 : 28);
 			const int    alpha  = int(255 * std::clamp((1.0f - age) / 0.35f, 0.0f, 1.0f));
 			const uint32 colour = (result.colour & 0x00ffffffu) | (uint32(alpha) << 24);
